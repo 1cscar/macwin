@@ -7,3 +7,4 @@ description = "IMCC/TSF Chinese-English toggle bridge with per-app state"
 
 [dependencies]
 serde = { workspace = true }
+windows = { workspace = true }

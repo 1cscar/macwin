@@ -7,3 +7,4 @@ description = "Center-screen OSD overlay (中/A) and tray menu"
 
 [dependencies]
 serde = { workspace = true }
+windows = { workspace = true }

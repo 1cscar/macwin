@@ -39,6 +39,35 @@ cargo build -p macwin-app
 cargo tauri dev
 ```
 
+## 進度
+
+| 里程碑 | 內容 | 狀態 |
+|---|---|---|
+| M1 | WH_KEYBOARD_LL 攔鍵 + Cmd/Option 映射、Caps Lock 短按/長按、IME 中英切換、Ctrl+Alt+M、OSD、系統匣 | ✅ |
+| M2 | 快捷鍵映射表、文字編輯鍵、排除清單 | 🟡 映射表/排除清單已可用；遊戲自動偵測未做 |
+| M3 | 截圖（WGC 框選/視窗/縮圖/標註） | ⏳ |
+| M4 | 錄影（MF 硬體編碼 MP4） | ⏳ |
+| M5 | 管理員權限、開機自動啟動、自動更新、簽章 | ⏳ |
+
+### 按鍵行為（PC 鍵盤預設）
+
+| 實體鍵 | 角色 | 行為 |
+|---|---|---|
+| Alt（空白鍵旁） | Command | Cmd+C/V/X/Z/A/S/F/W → Ctrl 版、Cmd+Q → Alt+F4、Cmd+←/→ 行首行尾、Cmd+↑/↓ 文件頭尾、Cmd+Backspace 刪到行首；其他組合（Cmd+Tab…）照舊當 Alt |
+| Win | Option | Option+←/→ 單字移動、Option+Backspace 刪單字；單按仍開開始功能表；Win+E 等照舊 |
+| Caps Lock | — | 短按切中英（畫面中央顯示「中 / A」）、長按大寫鎖定；大寫開著時短按會關掉 |
+| Ctrl+Alt+M | — | 全域啟用/停用 |
+
+Apple 鍵盤請在「鍵位與快捷鍵」把 Command 設成 Win、Option 設成 Alt。
+
+### 手動測試清單
+
+1. 記事本：Alt+C / Alt+V 複製貼上；Alt+← / Alt+→ 跳行首行尾；Shift+Alt+← 選到行首；Win+← 以單字移動。
+2. Alt+Tab 切換視窗正常；單按 Win 開開始功能表；單按 Alt 不會跳到選單列。
+3. 微軟注音：短按 Caps Lock 切中英並出現「中 / A」；按住 Caps Lock 開大寫。
+4. Ctrl+Alt+M 停用後 Alt+C 不再複製；再按一次恢復。
+5. 開遠端桌面（mstsc）時按鍵原樣傳入。
+
 ## 設定
 
 設定存成 TOML（見 [`config.toml`](config.toml)），進階使用者可直接編輯。

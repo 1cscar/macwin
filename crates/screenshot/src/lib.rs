@@ -54,3 +54,8 @@ impl ScreenshotEngine {
         CaptureResult { path: None, width: 0, height: 0 }
     }
 }
+impl Default for ScreenshotEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}

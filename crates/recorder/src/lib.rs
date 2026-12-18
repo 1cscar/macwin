@@ -46,3 +46,8 @@ impl Recorder {
         self.recording = false;
     }
 }
+impl Default for Recorder {
+    fn default() -> Self {
+        Self::new()
+    }
+}

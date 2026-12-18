@@ -1,118 +1,431 @@
-//! MacWin engine — LL keyboard hook (LLKWHOOK_S) + SendInput mapping.
+//! MacWin engine — WH_KEYBOARD_LL hook + SendInput remapping.
 //!
-//! M0 scaffold: config model, key constants, minimal SendInput helper.
-//! Full hook/remap logic lands in M1 (kanata-style layers, tap/hold mods).
+//! Threads:
+//! * **hook thread** — owns the low-level hook. The callback only runs the pure
+//!   [`machine::Machine`] and `SendInput`s its output, so it always returns fast
+//!   (Windows silently unhooks slow LL hooks).
+//! * **worker thread** — everything that may block: IME toggling (cross-process
+//!   `SendMessageTimeout`), the OSD window, foreground tracking for the exclusion
+//!   list and per-app IME state.
 
-use serde::{Deserialize, Serialize};
-use std::path::Path;
+pub mod config;
+pub mod keys;
+pub mod machine;
+
+pub use config::{Config, EngineConfig, ModKey, Shortcut};
+pub use macwin_ime::{ImeConfig, ImeLanguage, ToggleMethod};
+pub use macwin_osd::{OsdConfig, OsdMessage};
+
+use config::Compiled;
+use machine::{Action, Ctx, Machine, Out};
+use macwin_ime::{ImeBridge, INJECT_TAG};
+use macwin_osd::Osd;
+use serde::Serialize;
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock, RwLock};
+use windows::core::PWSTR;
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{
+    GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, SendInput, INPUT, INPUT_TYPE, KEYBD_EVENT_FLAGS,
+    GetKeyState, MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+    KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VIRTUAL_KEY,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowTextW,
+    GetWindowThreadProcessId, PostThreadMessageW, SetTimer, SetWindowsHookExW, TranslateMessage,
+    EVENT_SYSTEM_FOREGROUND, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG,
+    WH_KEYBOARD_LL, WINEVENT_OUTOFCONTEXT, WM_APP, WM_KEYDOWN, WM_SYSKEYDOWN, WM_TIMER,
 };
 
-/// Virtual key codes used by the engine (windows-rs newtypes flattened to u32).
-pub mod keys {
-    pub const VK_CONTROL: u32 = 0x11;
-    pub const VK_MENU: u32 = 0x0A; // Alt / Option
-    pub const VK_M: u32 = 0x4D;
-    pub const VK_CAPITAL: u32 = 0x14;
+/// Notifications for the UI.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+pub enum EngineEvent {
+    Enabled(bool),
+    Ime(ImeLanguage),
+    Foreground { exe: String, excluded: bool },
 }
 
-/// Engine configuration (persisted to TOML).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct EngineConfig {
-    /// Global enabled state (toggled by Ctrl+Alt+M).
+#[derive(Debug, Clone, Serialize)]
+pub struct Status {
     pub enabled: bool,
-    /// Global toggle hotkey, e.g. "ctrl+alt+m".
-    pub toggle_hotkey: String,
-    /// Caps Lock tap/hold threshold in milliseconds.
-    pub tap_threshold_ms: u32,
-    /// Cmd+C/V/X/Z/A/S/F/W -> Ctrl equivalents.
-    pub remap_cmd_to_ctrl: bool,
-    /// Cmd+Q -> Alt+F4.
-    pub remap_cmd_q_to_alt_f4: bool,
-    /// Cmd+arrows / Option+arrows / Cmd+Backspace text-edit keys.
-    pub text_edit_keys: bool,
-    /// Exclusion list: process names or window titles (globs allowed).
-    pub exclusions: Vec<String>,
+    pub excluded: bool,
+    pub foreground: String,
+    pub ime: Option<ImeLanguage>,
 }
 
-impl Default for EngineConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            toggle_hotkey: "ctrl+alt+m".into(),
-            tap_threshold_ms: 250,
-            remap_cmd_to_ctrl: true,
-            remap_cmd_q_to_alt_f4: true,
-            text_edit_keys: true,
-            exclusions: vec![
-                "Parsec.*".into(),
-                "Sun jam.*".into(),
-                "Vmware.*".into(),
-                "VirtualBox.*".into(),
-                "TeamViewer.*".into(),
-            ],
+type Listener = Box<dyn Fn(EngineEvent) + Send + Sync>;
+
+enum Cmd {
+    ToggleIme,
+    EnabledChanged(bool),
+    Osd(String),
+    Reconfigure,
+}
+
+struct Shared {
+    config: RwLock<Config>,
+    machine: Mutex<Machine>,
+    enabled: AtomicBool,
+    excluded: AtomicBool,
+    worker_tid: AtomicU32,
+    queue: Mutex<VecDeque<Cmd>>,
+    foreground: Mutex<String>,
+    last_ime: Mutex<Option<ImeLanguage>>,
+    listener: Listener,
+}
+
+static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
+
+const WM_ENGINE: u32 = WM_APP + 1;
+const TIMER_RESTORE_IME: usize = 0x4D57;
+
+impl Shared {
+    fn post(&self, cmd: Cmd) {
+        self.queue.lock().unwrap().push_back(cmd);
+        let tid = self.worker_tid.load(Ordering::Acquire);
+        if tid != 0 {
+            unsafe {
+                let _ = PostThreadMessageW(tid, WM_ENGINE, WPARAM(0), LPARAM(0));
+            }
         }
     }
 }
 
-impl EngineConfig {
-    /// Load from a TOML file (returns default when missing).
-    pub fn load(path: impl AsRef<Path>) -> Self {
-        std::fs::read_to_string(path.as_ref())
-            .ok()
-            .and_then(|s| toml::from_str(&s).ok())
-            .unwrap_or_default()
-    }
-
-    /// Serialize to TOML string.
-    pub fn to_toml(&self) -> String {
-        toml::to_string_pretty(self).unwrap_or_else(|_| String::new())
-    }
-}
-
-/// The engine: owns config + hook state.
+/// Handle to the running engine (one per process).
+#[derive(Clone)]
 pub struct Engine {
-    pub config: EngineConfig,
-    pub installed: bool,
+    shared: Arc<Shared>,
 }
 
 impl Engine {
-    pub fn new() -> Self {
-        Self { config: EngineConfig::default(), installed: false }
+    /// Install the hook and start the worker. Returns config warnings alongside.
+    pub fn start(config: Config, listener: Listener) -> Result<(Engine, Vec<String>), String> {
+        let (compiled, warnings) = Compiled::from_config(&config.engine);
+        let shared = Arc::new(Shared {
+            enabled: AtomicBool::new(config.engine.enabled),
+            config: RwLock::new(config),
+            machine: Mutex::new(Machine::new(Arc::new(compiled))),
+            excluded: AtomicBool::new(false),
+            worker_tid: AtomicU32::new(0),
+            queue: Mutex::new(VecDeque::new()),
+            foreground: Mutex::new(String::new()),
+            last_ime: Mutex::new(None),
+            listener,
+        });
+        SHARED.set(shared.clone()).map_err(|_| "engine already started".to_string())?;
+
+        let (tx, rx) = mpsc::channel::<Result<(), String>>();
+        let tx2 = tx.clone();
+        std::thread::Builder::new()
+            .name("macwin-worker".into())
+            .spawn(move || worker_main(tx2))
+            .map_err(|e| e.to_string())?;
+        rx.recv().map_err(|e| e.to_string())??;
+        std::thread::Builder::new()
+            .name("macwin-hook".into())
+            .spawn(move || hook_main(tx))
+            .map_err(|e| e.to_string())?;
+        rx.recv().map_err(|e| e.to_string())??;
+        Ok((Engine { shared }, warnings))
     }
 
-    /// Install the LL keyboard hook (stub — M1 wires LLKWHOOK_S).
-    pub fn install(&mut self) -> Option<()> {
-        self.installed = true;
-        Some(())
+    pub fn config(&self) -> Config {
+        let mut c = self.shared.config.read().unwrap().clone();
+        c.engine.enabled = self.enabled();
+        c
     }
 
-    /// Remove the hook (stub).
-    pub fn uninstall(&mut self) {
-        self.installed = false;
+    /// Apply a new configuration live. Returns warnings for skipped entries.
+    pub fn set_config(&self, config: Config) -> Vec<String> {
+        let (compiled, warnings) = Compiled::from_config(&config.engine);
+        let enabled = config.engine.enabled;
+        self.shared.machine.lock().unwrap().set_config(Arc::new(compiled));
+        *self.shared.config.write().unwrap() = config;
+        self.shared.post(Cmd::Reconfigure);
+        if self.shared.enabled.swap(enabled, Ordering::AcqRel) != enabled {
+            self.shared.post(Cmd::EnabledChanged(enabled));
+        }
+        warnings
     }
 
-    /// Toggle global enabled/disabled (Ctrl+Alt+M).
-    pub fn toggle(&mut self) -> bool {
-        self.config.enabled = !self.config.enabled;
-        self.config.enabled
+    pub fn enabled(&self) -> bool {
+        self.shared.enabled.load(Ordering::Acquire)
+    }
+
+    pub fn set_enabled(&self, on: bool) {
+        if self.shared.enabled.swap(on, Ordering::AcqRel) != on {
+            self.shared.config.write().unwrap().engine.enabled = on;
+            self.shared.post(Cmd::EnabledChanged(on));
+        }
+    }
+
+    pub fn show_osd(&self, text: impl Into<String>) {
+        self.shared.post(Cmd::Osd(text.into()));
+    }
+
+    pub fn status(&self) -> Status {
+        Status {
+            enabled: self.enabled(),
+            excluded: self.shared.excluded.load(Ordering::Acquire),
+            foreground: self.shared.foreground.lock().unwrap().clone(),
+            ime: *self.shared.last_ime.lock().unwrap(),
+        }
     }
 }
 
-/// Inject a single key press (down+up) via SendInput.
-pub fn send_key(vk: u16) -> u32 {
+// ───────────────────────────── hook thread ─────────────────────────────
+
+fn hook_main(ready: mpsc::Sender<Result<(), String>>) {
     unsafe {
-        let mut input = INPUT::default();
-        input.r#type = INPUT_TYPE(1); // INPUT_KEYBOARD
-        input.Anonymous.ki.wVk = windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY(vk);
-        input.Anonymous.ki.dwFlags = KEYBD_EVENT_FLAGS(0);
-        let arr = [input; 1];
-        SendInput(&arr, std::mem::size_of::<INPUT>() as i32)
+        let hinst = match GetModuleHandleW(None) {
+            Ok(h) => h,
+            Err(e) => {
+                let _ = ready.send(Err(e.to_string()));
+                return;
+            }
+        };
+        let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_proc), hinst, 0);
+        if let Err(e) = hook {
+            let _ = ready.send(Err(format!("無法安裝鍵盤 hook：{e}")));
+            return;
+        }
+        let _ = ready.send(Ok(()));
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
     }
 }
 
-/// Query whether a virtual key is currently down.
-pub fn is_key_down(vk: u16) -> bool {
-    unsafe { GetKeyState(vk as i32) & 0x80i16 != 0 }
+unsafe extern "system" fn ll_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        let kb = &*(lp.0 as *const KBDLLHOOKSTRUCT);
+        let injected = kb.flags.0 & LLKHF_INJECTED.0 != 0 || kb.dwExtraInfo == INJECT_TAG;
+        if let (false, Some(sh)) = (injected, SHARED.get()) {
+            let down = matches!(wp.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+            let enabled = sh.enabled.load(Ordering::Acquire);
+            let ctx = Ctx {
+                time: kb.time,
+                active: enabled && !sh.excluded.load(Ordering::Acquire),
+                caps_on: GetKeyState(keys::VK_CAPITAL as i32) & 1 != 0,
+            };
+            let d = match sh.machine.lock() {
+                Ok(mut m) => m.on_key(kb.vkCode as u16, down, ctx),
+                Err(_) => return CallNextHookEx(HHOOK::default(), code, wp, lp),
+            };
+            if !d.inject.is_empty() {
+                send(&d.inject);
+            }
+            match d.action {
+                Some(Action::ToggleEnabled) => {
+                    let on = !enabled;
+                    sh.enabled.store(on, Ordering::Release);
+                    sh.config.write().unwrap().engine.enabled = on;
+                    sh.post(Cmd::EnabledChanged(on));
+                }
+                Some(Action::ToggleIme) => sh.post(Cmd::ToggleIme),
+                None => {}
+            }
+            if !d.pass {
+                return LRESULT(1);
+            }
+        }
+    }
+    CallNextHookEx(HHOOK::default(), code, wp, lp)
+}
+
+fn send(outs: &[Out]) {
+    let inputs: Vec<INPUT> = outs
+        .iter()
+        .map(|o| {
+            let (vk, up) = match *o {
+                Out::Down(v) => (v, false),
+                Out::Up(v) => (v, true),
+            };
+            let mut flags = KEYBD_EVENT_FLAGS(0);
+            if up {
+                flags |= KEYEVENTF_KEYUP;
+            }
+            if keys::is_extended(vk) {
+                flags |= KEYEVENTF_EXTENDEDKEY;
+            }
+            let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16;
+            INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: INJECT_TAG },
+                },
+            }
+        })
+        .collect();
+    unsafe {
+        SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+// ──────────────────────────── worker thread ────────────────────────────
+
+struct Worker {
+    osd: Option<Osd>,
+    ime: ImeBridge,
+}
+
+thread_local! {
+    static WORKER: RefCell<Option<Worker>> = const { RefCell::new(None) };
+}
+
+fn worker_main(ready: mpsc::Sender<Result<(), String>>) {
+    let sh = SHARED.get().expect("shared").clone();
+    let (osd_cfg, ime_cfg) = {
+        let c = sh.config.read().unwrap();
+        (c.osd.clone(), c.ime.clone())
+    };
+    let mut ime = ImeBridge::new();
+    ime.config = ime_cfg;
+    WORKER.with(|w| *w.borrow_mut() = Some(Worker { osd: Osd::create(osd_cfg), ime }));
+    unsafe {
+        sh.worker_tid.store(GetCurrentThreadId(), Ordering::Release);
+        SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_foreground), 0, 0, WINEVENT_OUTOFCONTEXT);
+        update_foreground(GetForegroundWindow(), &sh);
+        let _ = ready.send(Ok(()));
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            if msg.hwnd.0.is_null() && msg.message == WM_ENGINE {
+                drain(&sh);
+                continue;
+            }
+            if msg.hwnd.0.is_null() && msg.message == WM_TIMER && msg.wParam.0 != 0 {
+                windows::Win32::UI::WindowsAndMessaging::KillTimer(None, msg.wParam.0).ok();
+                restore_ime(&sh);
+                continue;
+            }
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+fn drain(sh: &Shared) {
+    loop {
+        let cmd = sh.queue.lock().unwrap().pop_front();
+        let Some(cmd) = cmd else { break };
+        WORKER.with(|w| {
+            let mut w = w.borrow_mut();
+            let Some(w) = w.as_mut() else { return };
+            match cmd {
+                Cmd::ToggleIme => {
+                    let app = sh.foreground.lock().unwrap().clone();
+                    let lang = w.ime.toggle(&app);
+                    *sh.last_ime.lock().unwrap() = Some(lang);
+                    if let Some(o) = &w.osd {
+                        o.show(if lang == ImeLanguage::Chinese { OsdMessage::Chinese } else { OsdMessage::LatinA });
+                    }
+                    (sh.listener)(EngineEvent::Ime(lang));
+                }
+                Cmd::EnabledChanged(on) => {
+                    if let Some(o) = &w.osd {
+                        o.show(if on { OsdMessage::Enabled } else { OsdMessage::Disabled });
+                    }
+                    (sh.listener)(EngineEvent::Enabled(on));
+                }
+                Cmd::Osd(text) => {
+                    if let Some(o) = &w.osd {
+                        o.show_text(&text);
+                    }
+                }
+                Cmd::Reconfigure => {
+                    let c = sh.config.read().unwrap();
+                    w.ime.config = c.ime.clone();
+                    if let Some(o) = &mut w.osd {
+                        o.config = c.osd.clone();
+                    }
+                    drop(c);
+                    unsafe { update_foreground(GetForegroundWindow(), sh) };
+                }
+            }
+        });
+    }
+}
+
+unsafe extern "system" fn on_foreground(
+    _: HWINEVENTHOOK,
+    _event: u32,
+    hwnd: HWND,
+    _: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    if let Some(sh) = SHARED.get() {
+        let changed = update_foreground(hwnd, sh);
+        if changed && sh.config.read().unwrap().ime.per_app_state {
+            // Give the new window a moment to set up its input context.
+            SetTimer(None, TIMER_RESTORE_IME, 120, None);
+        }
+    }
+}
+
+fn restore_ime(sh: &Shared) {
+    let app = sh.foreground.lock().unwrap().clone();
+    WORKER.with(|w| {
+        if let Some(w) = w.borrow_mut().as_mut() {
+            if let Some(lang) = w.ime.restore(&app) {
+                *sh.last_ime.lock().unwrap() = Some(lang);
+                (sh.listener)(EngineEvent::Ime(lang));
+            }
+        }
+    });
+}
+
+/// Refresh foreground exe / exclusion flag. Returns whether the exe changed.
+unsafe fn update_foreground(hwnd: HWND, sh: &Shared) -> bool {
+    let (exe, title) = window_identity(hwnd);
+    if exe.is_empty() {
+        return false;
+    }
+    let excluded = config::is_excluded(&sh.config.read().unwrap().engine.exclusions, &exe, &title);
+    let was_excluded = sh.excluded.swap(excluded, Ordering::AcqRel);
+    let changed = {
+        let mut fg = sh.foreground.lock().unwrap();
+        let changed = *fg != exe;
+        *fg = exe.clone();
+        changed
+    };
+    if changed || was_excluded != excluded {
+        (sh.listener)(EngineEvent::Foreground { exe, excluded });
+    }
+    changed
+}
+
+/// (exe file name, window title) of a top-level window.
+unsafe fn window_identity(hwnd: HWND) -> (String, String) {
+    if hwnd.0.is_null() {
+        return (String::new(), String::new());
+    }
+    let mut buf = [0u16; 512];
+    let n = GetWindowTextW(hwnd, &mut buf);
+    let title = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
+
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    let mut exe = String::new();
+    if let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+        let mut path = [0u16; 1024];
+        let mut len = path.len() as u32;
+        if QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut len).is_ok() {
+            let full = String::from_utf16_lossy(&path[..len as usize]);
+            exe = full.rsplit(['\\', '/']).next().unwrap_or("").to_string();
+        }
+        let _ = CloseHandle(h);
+    }
+    (exe, title)
 }

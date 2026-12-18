@@ -6,7 +6,8 @@ license.workspace = true
 description = "MacWin desktop app (Tauri v2 host)"
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-single-instance = "2"
 serde = { workspace = true }
 serde_json = { workspace = true }
 macwin-engine = { path = "../crates/engine" }

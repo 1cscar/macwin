@@ -13,6 +13,7 @@ body {
 
 .sidebar {
   width: 230px;
+  flex-shrink: 0;
   background: #f0f6ff;
   border-right: 1px solid #dbe7f5;
   padding: 20px 14px;
@@ -57,11 +58,14 @@ nav { display: flex; flex-direction: column; gap: 4px; }
 }
 
 .nav-item:hover { background: #dbe7f5; }
-.nav-item:first-child { background: #2563eb; color: #fff; }
+.nav-item.active { background: #2563eb; color: #fff; }
 
 .content {
   flex: 1;
-  padding: 28px 32px;
+  padding: 28px 32px 90px;
+  position: relative;
+  max-height: 100vh;
+  overflow-y: auto;
 }
 
 .topbar {
@@ -100,3 +104,87 @@ nav { display: flex; flex-direction: column; gap: 4px; }
 .card h2 { font-size: 15px; margin-bottom: 8px; color: #1e40af; }
 
 .hint { color: #64748b; font-size: 13px; line-height: 1.6; }
+.badge.warn { background: #fef3c7; color: #b45309; }
+.topbar-right { display: flex; gap: 8px; }
+
+.sidebar-foot { margin-top: auto; display: flex; flex-direction: column; gap: 6px; }
+.power {
+  display: flex; align-items: center; gap: 8px; padding: 10px 12px;
+  border-radius: 10px; border: 1px solid #cbd5e1; background: #fff;
+  font-size: 14px; font-weight: 600; color: #475569; cursor: pointer;
+}
+.power .dot { width: 10px; height: 10px; border-radius: 50%; background: #94a3b8; }
+.power.on { border-color: #93c5fd; color: #1d4ed8; }
+.power.on .dot { background: #2563eb; box-shadow: 0 0 0 3px #dbeafe; }
+.small { font-size: 12px; }
+
+.stack { display: flex; flex-direction: column; gap: 16px; max-width: 760px; }
+.card p.hint + p.hint { margin-top: 4px; }
+
+.row {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding: 10px 0; border-top: 1px solid #f1f5f9; cursor: pointer;
+}
+.card h2 + .row { border-top: 0; }
+.row-label { font-size: 14px; color: #1f2937; }
+
+.switch {
+  appearance: none; width: 38px; height: 22px; border-radius: 999px;
+  background: #cbd5e1; position: relative; cursor: pointer; flex-shrink: 0; transition: background .15s;
+}
+.switch::after {
+  content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px;
+  border-radius: 50%; background: #fff; transition: left .15s; box-shadow: 0 1px 2px rgba(0,0,0,.2);
+}
+.switch:checked { background: #2563eb; }
+.switch:checked::after { left: 19px; }
+
+select, .text {
+  font: inherit; font-size: 13px; padding: 6px 10px; border: 1px solid #cbd5e1;
+  border-radius: 8px; background: #fff; color: #1f2937; min-width: 0;
+}
+select:focus, .text:focus { outline: 2px solid #bfdbfe; border-color: #3b82f6; }
+.text.tiny { width: 70px; }
+input[type="range"] { accent-color: #2563eb; width: 220px; }
+
+button.primary, button.ghost {
+  font: inherit; font-size: 13px; padding: 7px 14px; border-radius: 8px; cursor: pointer;
+}
+button.primary { background: #2563eb; color: #fff; border: 1px solid #2563eb; }
+button.primary:hover { background: #1d4ed8; }
+button.ghost { background: #fff; color: #1d4ed8; border: 1px solid #bfdbfe; }
+button.ghost:hover { background: #eff6ff; }
+button.link { border: 0; background: none; color: #2563eb; cursor: pointer; font-size: 13px; }
+.btns { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+
+.chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 0 10px; }
+.chip {
+  display: inline-flex; align-items: center; gap: 4px; padding: 3px 4px 3px 10px;
+  background: #eff6ff; color: #1d4ed8; border-radius: 999px; font-size: 13px; font-weight: 600;
+}
+.chip button { border: 0; background: none; color: #60a5fa; cursor: pointer; font-size: 14px; padding: 0 4px; }
+
+.table { width: 100%; border-collapse: collapse; margin: 8px 0; }
+.table td { padding: 4px 4px 4px 0; }
+.table .text { width: 100%; }
+.table .arrow { color: #94a3b8; text-align: center; width: 24px; }
+
+.list { list-style: none; margin: 10px 0; }
+.list li { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; border-top: 1px solid #f1f5f9; }
+code { background: #f1f5f9; padding: 1px 6px; border-radius: 4px; font-size: 12.5px; }
+
+.notice {
+  background: #fffbeb; border: 1px solid #fde68a; color: #92400e; border-radius: 10px;
+  padding: 10px 14px; margin-bottom: 16px; font-size: 13px; line-height: 1.6;
+}
+
+.savebar {
+  position: fixed; left: 230px; right: 0; bottom: 0; display: flex; align-items: center; gap: 10px;
+  justify-content: flex-end; padding: 12px 32px; background: rgba(255,255,255,.95);
+  border-top: 1px solid #dbe7f5; font-size: 13px; color: #475569;
+}
+.savebar span { margin-right: auto; }
+.toast {
+  position: fixed; bottom: 70px; right: 32px; background: #1e40af; color: #fff;
+  padding: 8px 14px; border-radius: 8px; font-size: 13px; box-shadow: 0 4px 12px rgba(30,64,175,.25);
+}

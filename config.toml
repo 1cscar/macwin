@@ -1,20 +1,34 @@
 # MacWin 設定檔（TOML）— 進階使用者可直接編輯
-# 路徑：%APPDATA%\MacWin\config.toml（預設），此份為預設值參考。
+# 位置：%APPDATA%\MacWin\config.toml（第一次啟動時以本檔內容建立）
+# 修改後在設定介面按「重新載入」，或重新啟動 MacWin 生效。
 
 [engine]
-enabled = true              # 全域開關狀態
-toggle_hotkey = "ctrl+alt+m" # 一鍵開關（启用/停用映射）
-tap_threshold_ms = 250       # Caps Lock 短按/長按判定（毫秒）
-remap_cmd_to_ctrl = true     # Cmd+C/V/X/Z/A/S/F/W → Ctrl 版
+enabled = true               # 全域開關狀態
+toggle_hotkey = "ctrl+alt+m" # 一鍵開關（實體按鍵）
+cmd_key = "alt"              # 當 Command 用的實體鍵：alt | win | none（Apple 鍵盤請設 win）
+option_key = "win"           # 當 Option 用的實體鍵：win | alt | none（Apple 鍵盤請設 alt）
+caps_lock_switch = true      # Caps Lock 短按切中英、長按大寫鎖定
+tap_threshold_ms = 300       # 短按/長按判定（毫秒）
+remap_cmd_to_ctrl = true     # Cmd+<鍵> → Ctrl+<鍵>
+cmd_ctrl_keys = ["c", "v", "x", "z", "a", "s", "f", "w"]
 remap_cmd_q_to_alt_f4 = true # Cmd+Q → Alt+F4
-text_edit_keys = true        # Cmd+←/→、Option+←/→、Cmd+Backspace
-exclusions = [               # 排除清單：process 名或視窗標題（含萬用字元）
-  "Parsec.*", "Sun jam.*", "Vmware.*", "VirtualBox.*", "TeamViewer.*"
+text_edit_keys = true        # Cmd+←/→ 行首行尾、Option+←/→ 單字、Cmd/Option+Backspace
+# 自訂映射（優先於內建）。from 必須含 cmd 或 option；to 可用逗號串多個按鍵。
+# 例：{ from = "cmd+t", to = "ctrl+t" }、{ from = "cmd+shift+backspace", to = "shift+end, backspace" }
+shortcuts = []
+# 排除清單：程式檔名或視窗標題（* ? 萬用字元，不分大小寫）。符合時所有按鍵原樣通過。
+exclusions = [
+  "mstsc.exe", "msrdc.exe", "vmconnect.exe", "vmware*.exe",
+  "virtualbox*.exe", "parsecd.exe", "teamviewer*.exe",
 ]
 
 [ime]
 per_app_state = false        # 每個 App 各自記住中英狀態
-prefer_ime = "auto"          # auto | binyin | 第三方
+toggle_method = "auto"       # auto | imm | shift | ctrl_space（第三方輸入法切不動時改 shift）
+
+[osd]
+enabled = true               # 切換時在畫面中央顯示「中 / A」
+duration_ms = 700            # 停留時間（毫秒）
 
 [screenshot]
 save_dir = "Desktop"         # 或指定資料夾
@@ -26,4 +40,4 @@ annotate = true              # 點縮圖開啟標註
 encoder = "h264"             # h264 | hevc | av1（硬體編碼）
 mic = false
 system_audio = true
-show_clicks = false           # 錄入滑鼠點擊
+show_clicks = false          # 錄入滑鼠點擊

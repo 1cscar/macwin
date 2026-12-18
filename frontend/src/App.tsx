@@ -1,78 +1,449 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { ReactNode, useCallback, useEffect, useState } from "react";
 
+type ModKey = "alt" | "win" | "none";
+type Shortcut = { from: string; to: string };
 type EngineConfig = {
   enabled: boolean;
   toggle_hotkey: string;
+  cmd_key: ModKey;
+  option_key: ModKey;
+  caps_lock_switch: boolean;
   tap_threshold_ms: number;
   remap_cmd_to_ctrl: boolean;
+  cmd_ctrl_keys: string[];
   remap_cmd_q_to_alt_f4: boolean;
   text_edit_keys: boolean;
+  shortcuts: Shortcut[];
   exclusions: string[];
 };
+type Config = {
+  engine: EngineConfig;
+  ime: { per_app_state: boolean; toggle_method: "auto" | "imm" | "shift" | "ctrl_space" };
+  osd: { enabled: boolean; duration_ms: number };
+  [section: string]: unknown;
+};
+type Status = { enabled: boolean; excluded: boolean; foreground: string; ime: "Chinese" | "English" | null };
+type EngineEvent =
+  | { type: "enabled"; value: boolean }
+  | { type: "ime"; value: "Chinese" | "English" }
+  | { type: "foreground"; value: { exe: string; excluded: boolean } };
+
+const PAGES = ["總覽", "鍵位與快捷鍵", "中英切換", "排除清單", "截圖", "錄影", "設定檔"] as const;
+type Page = (typeof PAGES)[number];
 
 export default function App() {
+  const [page, setPage] = useState<Page>("總覽");
   const [version, setVersion] = useState("");
-  const [config, setConfig] = useState<EngineConfig | null>(null);
+  const [config, setConfig] = useState<Config | null>(null);
+  const [status, setStatus] = useState<Status | null>(null);
+  const [notices, setNotices] = useState<string[]>([]);
+  const [dirty, setDirty] = useState(false);
+  const [toast, setToast] = useState("");
+
+  const flash = (msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => setToast(""), 2200);
+  };
+
+  const refresh = useCallback(async () => {
+    try {
+      setConfig(await invoke<Config>("get_config"));
+      setStatus(await invoke<Status>("get_status"));
+    } catch (e) {
+      setNotices((n) => [...n, String(e)]);
+    }
+    setDirty(false);
+  }, []);
 
   useEffect(() => {
     invoke<string>("app_version").then(setVersion);
-    invoke<EngineConfig>("engine_config").then(setConfig);
-  }, []);
+    invoke<string[]>("take_notices").then((n) => n.length && setNotices(n));
+    refresh();
+    const un = listen<EngineEvent>("engine-event", ({ payload }) => {
+      setStatus((s) => {
+        if (!s) return s;
+        if (payload.type === "enabled") return { ...s, enabled: payload.value };
+        if (payload.type === "ime") return { ...s, ime: payload.value };
+        return { ...s, foreground: payload.value.exe, excluded: payload.value.excluded };
+      });
+      if (payload.type === "enabled") setConfig((c) => c && { ...c, engine: { ...c.engine, enabled: payload.value } });
+    });
+    return () => {
+      un.then((f) => f());
+    };
+  }, [refresh]);
+
+  const edit = (fn: (c: Config) => Config) => {
+    setConfig((c) => (c ? fn(structuredClone(c)) : c));
+    setDirty(true);
+  };
+  const setEngine = <K extends keyof EngineConfig>(k: K, v: EngineConfig[K]) =>
+    edit((c) => ({ ...c, engine: { ...c.engine, [k]: v } }));
+
+  const save = async () => {
+    if (!config) return;
+    try {
+      const warnings = await invoke<string[]>("save_config", { config });
+      setNotices(warnings);
+      setDirty(false);
+      flash(warnings.length ? "已儲存（有項目被略過）" : "已儲存並套用");
+    } catch (e) {
+      setNotices([String(e)]);
+    }
+  };
+
+  const toggleEnabled = async () => {
+    if (!status) return;
+    await invoke("set_enabled", { on: !status.enabled });
+  };
 
   return (
     <div className="app">
       <aside className="sidebar">
         <div className="brand">
-          <span className="brand-mark">M</span>
+          <span className="brand-mark">⌘</span>
           <div>
             <div className="brand-name">MacWin</div>
             <div className="brand-sub">v{version || "0.1.0"}</div>
           </div>
         </div>
         <nav>
-          {["總覽", "快捷鍵", "截圖", "錄影", "設定"].map((item) => (
-            <button key={item} className="nav-item">
-              {item}
+          {PAGES.map((p) => (
+            <button key={p} className={`nav-item ${p === page ? "active" : ""}`} onClick={() => setPage(p)}>
+              {p}
             </button>
           ))}
         </nav>
+        <div className="sidebar-foot">
+          <button className={`power ${status?.enabled ? "on" : ""}`} onClick={toggleEnabled}>
+            <span className="dot" />
+            {status?.enabled ? "Mac 鍵位：開" : "Mac 鍵位：關"}
+          </button>
+          <div className="hint small">{config?.engine.toggle_hotkey ?? "ctrl+alt+m"} 也能切換</div>
+        </div>
       </aside>
+
       <main className="content">
         <header className="topbar">
-          <h1>總覽</h1>
-          <span className={`badge ${config?.enabled ? "on" : "off"}`}>
-            {config?.enabled ? "映射已啟用" : "映射已停用"}
-          </span>
+          <h1>{page}</h1>
+          <div className="topbar-right">
+            {status?.excluded && <span className="badge warn">排除中：{status.foreground}</span>}
+            <span className={`badge ${status?.enabled ? "on" : "off"}`}>{status?.enabled ? "映射已啟用" : "映射已停用"}</span>
+          </div>
         </header>
-        <section className="cards">
-          <div className="card">
-            <h2>一鍵開關</h2>
-            <p className="hint">
-              {config?.toggle_hotkey ?? "ctrl+alt+m"} 切換启用/停用映射
-            </p>
+
+        {notices.length > 0 && (
+          <div className="notice">
+            {notices.map((n, i) => (
+              <div key={i}>⚠ {n}</div>
+            ))}
+            <button className="link" onClick={() => setNotices([])}>
+              關閉
+            </button>
           </div>
-          <div className="card">
-            <h2>中英切換</h2>
-            <p className="hint">
-              短按 Caps Lock 切中/英，長按大寫鎖定；畫面中央顯示「中 / A」
-            </p>
+        )}
+
+        {config && status && (
+          <>
+            {page === "總覽" && <Overview config={config} status={status} />}
+            {page === "鍵位與快捷鍵" && <Keys config={config} setEngine={setEngine} />}
+            {page === "中英切換" && <Ime config={config} edit={edit} setEngine={setEngine} />}
+            {page === "排除清單" && <Exclusions config={config} status={status} setEngine={setEngine} />}
+            {page === "截圖" && <Soon milestone="M3" text="Cmd+Shift+3 全螢幕、Cmd+Shift+4 框選、再按空白鍵選視窗；右下角縮圖可標註，自動存到桌面並複製到剪貼簿。" />}
+            {page === "錄影" && <Soon milestone="M4" text="Cmd+Shift+5 叫出工具列：全螢幕/區域、麥克風與系統聲音；Media Foundation 硬體編碼 MP4。" />}
+            {page === "設定檔" && <ConfigFile onReload={refresh} setNotices={setNotices} flash={flash} />}
+          </>
+        )}
+
+        {dirty && (
+          <div className="savebar">
+            <span>有未儲存的變更</span>
+            <button className="ghost" onClick={refresh}>
+              還原
+            </button>
+            <button className="primary" onClick={save}>
+              儲存並套用
+            </button>
           </div>
-          <div className="card">
-            <h2>快捷鍵映射</h2>
-            <p className="hint">
-              Cmd+C/V/X/Z/A/S/F/W → Ctrl 版{config?.remap_cmd_to_ctrl ? "（已啟用）" : ""}
-              {config?.remap_cmd_q_to_alt_f4 ? "；Cmd+Q → Alt+F4" : ""}
-            </p>
-          </div>
-          <div className="card">
-            <h2>排除清單</h2>
-            <p className="hint">
-              {config?.exclusions.join("、") || "—"}
-            </p>
-          </div>
-        </section>
+        )}
+        {toast && <div className="toast">{toast}</div>}
       </main>
     </div>
+  );
+}
+
+function Card({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <div className="card">
+      <h2>{title}</h2>
+      {children}
+    </div>
+  );
+}
+
+function Toggle({ label, hint, checked, onChange }: { label: string; hint?: string; checked: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <label className="row">
+      <div>
+        <div className="row-label">{label}</div>
+        {hint && <div className="hint">{hint}</div>}
+      </div>
+      <input type="checkbox" className="switch" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+    </label>
+  );
+}
+
+function Select<T extends string>({ label, hint, value, options, onChange }: { label: string; hint?: string; value: T; options: [T, string][]; onChange: (v: T) => void }) {
+  return (
+    <label className="row">
+      <div>
+        <div className="row-label">{label}</div>
+        {hint && <div className="hint">{hint}</div>}
+      </div>
+      <select value={value} onChange={(e) => onChange(e.target.value as T)}>
+        {options.map(([v, l]) => (
+          <option key={v} value={v}>
+            {l}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+function Overview({ config, status }: { config: Config; status: Status }) {
+  const e = config.engine;
+  const test = (text: string) => invoke("test_osd", { text });
+  return (
+    <section className="cards">
+      <Card title="目前狀態">
+        <p className="hint">前景程式：{status.foreground || "—"}</p>
+        <p className="hint">輸入法：{status.ime === "Chinese" ? "中" : status.ime === "English" ? "英 (A)" : "尚未切換過"}</p>
+        <p className="hint">{status.excluded ? "此程式在排除清單中，按鍵原樣通過。" : "映射作用中。"}</p>
+      </Card>
+      <Card title="中英切換">
+        <p className="hint">{e.caps_lock_switch ? `短按 Caps Lock 切中/英，按住超過 ${e.tap_threshold_ms}ms 為大寫鎖定。` : "Caps Lock 維持原本行為。"}</p>
+        <div className="btns">
+          <button className="ghost" onClick={() => test("中")}>預覽「中」</button>
+          <button className="ghost" onClick={() => test("A")}>預覽「A」</button>
+        </div>
+      </Card>
+      <Card title="修飾鍵">
+        <p className="hint">
+          Command = {e.cmd_key === "alt" ? "Alt" : e.cmd_key === "win" ? "Win" : "停用"}、Option = {e.option_key === "alt" ? "Alt" : e.option_key === "win" ? "Win" : "停用"}
+        </p>
+        <p className="hint">Cmd+{e.cmd_ctrl_keys.map((k) => k.toUpperCase()).join("/")} → Ctrl 版{e.remap_cmd_q_to_alt_f4 ? "；Cmd+Q → Alt+F4" : ""}</p>
+      </Card>
+      <Card title="小提醒">
+        <p className="hint">單按 Option（Win）仍會打開開始功能表；Cmd+Tab 等同 Alt+Tab。</p>
+        <p className="hint">以系統管理員身分執行的視窗收不到映射（M5 會加入管理員啟動選項）。</p>
+      </Card>
+    </section>
+  );
+}
+
+const MODKEY_OPTS: [ModKey, string][] = [
+  ["alt", "Alt（空白鍵旁）"],
+  ["win", "Win 鍵"],
+  ["none", "停用"],
+];
+
+function Keys({ config, setEngine }: { config: Config; setEngine: <K extends keyof EngineConfig>(k: K, v: EngineConfig[K]) => void }) {
+  const e = config.engine;
+  const [newKey, setNewKey] = useState("");
+  const setShortcut = (i: number, s: Shortcut | null) => {
+    const list = [...e.shortcuts];
+    if (s) list[i] = s;
+    else list.splice(i, 1);
+    setEngine("shortcuts", list);
+  };
+  return (
+    <section className="stack">
+      <Card title="修飾鍵位置">
+        <Select label="Command 鍵" hint="PC 鍵盤選 Alt；Apple 鍵盤選 Win" value={e.cmd_key} options={MODKEY_OPTS} onChange={(v) => setEngine("cmd_key", v)} />
+        <Select label="Option 鍵" hint="PC 鍵盤選 Win；Apple 鍵盤選 Alt" value={e.option_key} options={MODKEY_OPTS} onChange={(v) => setEngine("option_key", v)} />
+        <label className="row">
+          <div>
+            <div className="row-label">一鍵開關</div>
+            <div className="hint">例：ctrl+alt+m</div>
+          </div>
+          <input className="text" value={e.toggle_hotkey} onChange={(ev) => setEngine("toggle_hotkey", ev.target.value)} />
+        </label>
+      </Card>
+      <Card title="內建映射">
+        <Toggle label="Cmd+鍵 → Ctrl+鍵" checked={e.remap_cmd_to_ctrl} onChange={(v) => setEngine("remap_cmd_to_ctrl", v)} />
+        <div className="chips">
+          {e.cmd_ctrl_keys.map((k) => (
+            <span key={k} className="chip">
+              ⌘{k.toUpperCase()}
+              <button onClick={() => setEngine("cmd_ctrl_keys", e.cmd_ctrl_keys.filter((x) => x !== k))}>×</button>
+            </span>
+          ))}
+          <input
+            className="text tiny"
+            placeholder="+ 鍵"
+            value={newKey}
+            onChange={(ev) => setNewKey(ev.target.value)}
+            onKeyDown={(ev) => {
+              const k = newKey.trim().toLowerCase();
+              if (ev.key === "Enter" && k && !e.cmd_ctrl_keys.includes(k)) {
+                setEngine("cmd_ctrl_keys", [...e.cmd_ctrl_keys, k]);
+                setNewKey("");
+              }
+            }}
+          />
+        </div>
+        <Toggle label="Cmd+Q → Alt+F4" checked={e.remap_cmd_q_to_alt_f4} onChange={(v) => setEngine("remap_cmd_q_to_alt_f4", v)} />
+        <Toggle label="文字編輯鍵" hint="Cmd+←/→ 行首行尾、Cmd+↑/↓ 文件頭尾、Option+←/→ 單字、Cmd/Option+Backspace" checked={e.text_edit_keys} onChange={(v) => setEngine("text_edit_keys", v)} />
+      </Card>
+      <Card title="自訂映射">
+        <p className="hint">from 須含 cmd 或 option，例：cmd+t → ctrl+t；to 可用逗號串連：shift+end, backspace</p>
+        <table className="table">
+          <tbody>
+            {e.shortcuts.map((s, i) => (
+              <tr key={i}>
+                <td>
+                  <input className="text" value={s.from} onChange={(ev) => setShortcut(i, { ...s, from: ev.target.value })} />
+                </td>
+                <td className="arrow">→</td>
+                <td>
+                  <input className="text" value={s.to} onChange={(ev) => setShortcut(i, { ...s, to: ev.target.value })} />
+                </td>
+                <td>
+                  <button className="link" onClick={() => setShortcut(i, null)}>
+                    刪除
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <button className="ghost" onClick={() => setEngine("shortcuts", [...e.shortcuts, { from: "cmd+", to: "ctrl+" }])}>
+          ＋ 新增映射
+        </button>
+      </Card>
+    </section>
+  );
+}
+
+function Ime({ config, edit, setEngine }: { config: Config; edit: (fn: (c: Config) => Config) => void; setEngine: <K extends keyof EngineConfig>(k: K, v: EngineConfig[K]) => void }) {
+  const e = config.engine;
+  return (
+    <section className="stack">
+      <Card title="Caps Lock">
+        <Toggle label="短按切中英、長按大寫鎖定" hint="大寫鎖定開著時短按會先把它關掉（同 macOS）" checked={e.caps_lock_switch} onChange={(v) => setEngine("caps_lock_switch", v)} />
+        <label className="row">
+          <div>
+            <div className="row-label">長按判定：{e.tap_threshold_ms} ms</div>
+          </div>
+          <input type="range" min={150} max={800} step={10} value={e.tap_threshold_ms} onChange={(ev) => setEngine("tap_threshold_ms", Number(ev.target.value))} />
+        </label>
+      </Card>
+      <Card title="輸入法">
+        <Select
+          label="切換方式"
+          hint="微軟注音/倉頡用「自動」；第三方輸入法切不動時改 Shift 或 Ctrl+Space"
+          value={config.ime.toggle_method}
+          options={[
+            ["auto", "自動（IMM，失敗改送 Shift）"],
+            ["imm", "只用 IMM"],
+            ["shift", "送出 Shift"],
+            ["ctrl_space", "送出 Ctrl+Space"],
+          ]}
+          onChange={(v) => edit((c) => ({ ...c, ime: { ...c.ime, toggle_method: v } }))}
+        />
+        <Toggle label="每個 App 各自記住中英狀態" checked={config.ime.per_app_state} onChange={(v) => edit((c) => ({ ...c, ime: { ...c.ime, per_app_state: v } }))} />
+      </Card>
+      <Card title="畫面提示">
+        <Toggle label="切換時在畫面中央顯示「中 / A」" checked={config.osd.enabled} onChange={(v) => edit((c) => ({ ...c, osd: { ...c.osd, enabled: v } }))} />
+        <label className="row">
+          <div className="row-label">停留時間：{config.osd.duration_ms} ms</div>
+          <input type="range" min={200} max={2000} step={50} value={config.osd.duration_ms} onChange={(ev) => edit((c) => ({ ...c, osd: { ...c.osd, duration_ms: Number(ev.target.value) } }))} />
+        </label>
+      </Card>
+    </section>
+  );
+}
+
+function Exclusions({ config, status, setEngine }: { config: Config; status: Status; setEngine: <K extends keyof EngineConfig>(k: K, v: EngineConfig[K]) => void }) {
+  const list = config.engine.exclusions;
+  const [draft, setDraft] = useState("");
+  const add = (p: string) => {
+    const v = p.trim();
+    if (v && !list.some((x) => x.toLowerCase() === v.toLowerCase())) setEngine("exclusions", [...list, v]);
+  };
+  return (
+    <section className="stack">
+      <Card title="排除清單">
+        <p className="hint">程式檔名或視窗標題，支援 * 與 ? 萬用字元。遠端桌面、虛擬機、遊戲放這裡，避免按鍵被映射兩次。</p>
+        <ul className="list">
+          {list.map((p) => (
+            <li key={p}>
+              <code>{p}</code>
+              <button className="link" onClick={() => setEngine("exclusions", list.filter((x) => x !== p))}>
+                移除
+              </button>
+            </li>
+          ))}
+        </ul>
+        <div className="btns">
+          <input className="text" placeholder="例：game*.exe" value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => e.key === "Enter" && (add(draft), setDraft(""))} />
+          <button className="ghost" onClick={() => (add(draft), setDraft(""))}>
+            加入
+          </button>
+        </div>
+      </Card>
+      <Card title="小技巧">
+        <p className="hint">
+          切到想排除的程式，再回來這頁——上次的前景程式是 <code>{status.foreground || "—"}</code>。
+        </p>
+      </Card>
+    </section>
+  );
+}
+
+function Soon({ milestone, text }: { milestone: string; text: string }) {
+  return (
+    <section className="stack">
+      <Card title={`開發中（${milestone}）`}>
+        <p className="hint">{text}</p>
+      </Card>
+    </section>
+  );
+}
+
+function ConfigFile({ onReload, setNotices, flash }: { onReload: () => void; setNotices: (n: string[]) => void; flash: (m: string) => void }) {
+  const [path, setPath] = useState("");
+  useEffect(() => {
+    invoke<string>("config_path").then(setPath);
+  }, []);
+  const reload = async () => {
+    try {
+      const w = await invoke<string[]>("reload_config");
+      setNotices(w);
+      onReload();
+      flash("已重新載入設定檔");
+    } catch (e) {
+      setNotices([`設定檔有誤，未套用：${e}`]);
+    }
+  };
+  return (
+    <section className="stack">
+      <Card title="TOML 設定檔">
+        <p className="hint">
+          位置：<code>{path}</code>
+        </p>
+        <div className="btns">
+          <button className="ghost" onClick={() => invoke("open_config_file")}>
+            用記事本開啟
+          </button>
+          <button className="primary" onClick={reload}>
+            重新載入
+          </button>
+        </div>
+      </Card>
+    </section>
   );
 }
