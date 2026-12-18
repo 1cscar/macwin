@@ -57,6 +57,8 @@ pub struct EngineConfig {
     /// Process names or window titles (`*` / `?` wildcards, case-insensitive)
     /// where the engine passes everything through untouched.
     pub exclusions: Vec<String>,
+    /// Pause while a full-screen game / presentation is in front.
+    pub auto_disable_fullscreen: bool,
 }
 
 impl Default for EngineConfig {
@@ -84,6 +86,7 @@ impl Default for EngineConfig {
             ]
             .map(String::from)
             .to_vec(),
+            auto_disable_fullscreen: true,
         }
     }
 }

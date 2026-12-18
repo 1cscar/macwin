@@ -17,6 +17,7 @@ type EngineConfig = {
   text_edit_keys: boolean;
   shortcuts: Shortcut[];
   exclusions: string[];
+  auto_disable_fullscreen: boolean;
 };
 type Config = {
   engine: EngineConfig;
@@ -37,7 +38,7 @@ type CaptureEvent =
   | { kind: "copied" }
   | { kind: "annotate"; temp: string; target: string }
   | { kind: "failed"; error: string };
-type Status = { enabled: boolean; excluded: boolean; foreground: string; ime: "Chinese" | "English" | null };
+type Status = { enabled: boolean; excluded: boolean; fullscreen?: boolean; foreground: string; ime: "Chinese" | "English" | null };
 type EngineEvent =
   | { type: "enabled"; value: boolean }
   | { type: "ime"; value: "Chinese" | "English" }
@@ -156,7 +157,7 @@ export default function App() {
         <header className="topbar">
           <h1>{page}</h1>
           <div className="topbar-right">
-            {status?.excluded && <span className="badge warn">排除中：{status.foreground}</span>}
+            {status?.excluded && <span className="badge warn">{status.fullscreen ? "全螢幕自動暫停" : `排除中：${status.foreground}`}</span>}
             <span className={`badge ${status?.enabled ? "on" : "off"}`}>{status?.enabled ? "映射已啟用" : "映射已停用"}</span>
           </div>
         </header>
@@ -421,6 +422,14 @@ function Exclusions({ config, status, setEngine }: { config: Config; status: Sta
             加入
           </button>
         </div>
+      </Card>
+      <Card title="遊戲與全螢幕">
+        <Toggle
+          label="全螢幕遊戲時自動停用"
+          hint="偵測到全螢幕 D3D 遊戲、簡報模式或全螢幕程式時暫停映射，離開後自動恢復"
+          checked={config.engine.auto_disable_fullscreen}
+          onChange={(v) => setEngine("auto_disable_fullscreen", v)}
+        />
       </Card>
       <Card title="小技巧">
         <p className="hint">

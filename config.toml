@@ -21,6 +21,7 @@ exclusions = [
   "mstsc.exe", "msrdc.exe", "vmconnect.exe", "vmware*.exe",
   "virtualbox*.exe", "parsecd.exe", "teamviewer*.exe",
 ]
+auto_disable_fullscreen = true # 全螢幕遊戲／簡報／全螢幕程式在前景時自動暫停映射
 
 [ime]
 per_app_state = false        # 每個 App 各自記住中英狀態

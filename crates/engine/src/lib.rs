@@ -73,6 +73,8 @@ pub enum CaptureEvent {
 pub struct Status {
     pub enabled: bool,
     pub excluded: bool,
+    /// Paused because a full-screen game is in front.
+    pub fullscreen: bool,
     pub foreground: String,
     pub ime: Option<ImeLanguage>,
 }
@@ -93,6 +95,8 @@ struct Shared {
     machine: Mutex<Machine>,
     enabled: AtomicBool,
     excluded: AtomicBool,
+    /// Full-screen game / presentation in front (auto-pause).
+    fullscreen: AtomicBool,
     worker_tid: AtomicU32,
     queue: Mutex<VecDeque<Cmd>>,
     foreground: Mutex<String>,
@@ -132,6 +136,7 @@ impl Engine {
             config: RwLock::new(config),
             machine: Mutex::new(Machine::new(Arc::new(compiled))),
             excluded: AtomicBool::new(false),
+            fullscreen: AtomicBool::new(false),
             worker_tid: AtomicU32::new(0),
             queue: Mutex::new(VecDeque::new()),
             foreground: Mutex::new(String::new()),
@@ -197,7 +202,8 @@ impl Engine {
     pub fn status(&self) -> Status {
         Status {
             enabled: self.enabled(),
-            excluded: self.shared.excluded.load(Ordering::Acquire),
+            excluded: self.shared.excluded.load(Ordering::Acquire) || self.shared.fullscreen.load(Ordering::Acquire),
+            fullscreen: self.shared.fullscreen.load(Ordering::Acquire),
             foreground: self.shared.foreground.lock().unwrap().clone(),
             ime: *self.shared.last_ime.lock().unwrap(),
         }
@@ -238,7 +244,7 @@ unsafe extern "system" fn ll_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT 
             let enabled = sh.enabled.load(Ordering::Acquire);
             let ctx = Ctx {
                 time: kb.time,
-                active: enabled && !sh.excluded.load(Ordering::Acquire),
+                active: enabled && !sh.excluded.load(Ordering::Acquire) && !sh.fullscreen.load(Ordering::Acquire),
                 caps_on: GetKeyState(keys::VK_CAPITAL as i32) & 1 != 0,
             };
             let d = match sh.machine.lock() {
@@ -322,10 +328,15 @@ fn worker_main(ready: mpsc::Sender<Result<(), String>>) {
         SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_foreground), 0, 0, WINEVENT_OUTOFCONTEXT);
         update_foreground(GetForegroundWindow(), &sh);
         let _ = ready.send(Ok(()));
+        let fs_timer = SetTimer(None, 0, 1500, None);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             if msg.hwnd.0.is_null() && msg.message == WM_ENGINE {
                 drain(&sh);
+                continue;
+            }
+            if msg.hwnd.0.is_null() && msg.message == WM_TIMER && msg.wParam.0 == fs_timer {
+                check_fullscreen(&sh);
                 continue;
             }
             if msg.hwnd.0.is_null() && msg.message == WM_TIMER && msg.wParam.0 != 0 {
@@ -423,6 +434,21 @@ unsafe extern "system" fn on_foreground(
             // Give the new window a moment to set up its input context.
             SetTimer(None, TIMER_RESTORE_IME, 120, None);
         }
+    }
+}
+
+/// Exclusive/borderless full-screen D3D apps and presentation mode pause the engine.
+fn check_fullscreen(sh: &Shared) {
+    use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN};
+    let on = sh.config.read().unwrap().engine.auto_disable_fullscreen
+        && matches!(
+            unsafe { SHQueryUserNotificationState() },
+            Ok(s) if s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE || s == QUNS_BUSY
+        );
+    if sh.fullscreen.swap(on, Ordering::AcqRel) != on {
+        let exe = sh.foreground.lock().unwrap().clone();
+        let excluded = on || sh.excluded.load(Ordering::Acquire);
+        (sh.listener)(EngineEvent::Foreground { exe, excluded });
     }
 }
 
