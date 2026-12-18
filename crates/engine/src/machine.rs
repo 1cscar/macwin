@@ -21,6 +21,8 @@ pub enum Out {
 pub enum Action {
     ToggleEnabled,
     ToggleIme,
+    /// Screenshot; `true` = clipboard only.
+    Capture(macwin_screenshot::CaptureMode, bool),
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -252,6 +254,11 @@ impl Machine {
         let phys = self.passthrough_mods() & (m::CTRL | m::SHIFT | m::ALT | m::WIN);
         let roles = if cmd_on { m::CMD } else { 0 } | if opt_on { m::OPT } else { 0 };
         let exact = Chord::new(roles | phys, vk);
+        if let Some(&a) = self.cfg.actions.get(&exact) {
+            self.mark_used();
+            self.swallow_up[vk as usize] = true;
+            return Decision::action(a);
+        }
         let found = self.cfg.map.get(&exact).map(|s| (s.clone(), exact)).or_else(|| {
             // Fall back to ignoring Shift, which then stays held: Cmd+Shift+← = Shift+Home.
             if phys & m::SHIFT != 0 {
@@ -286,6 +293,14 @@ impl Machine {
                 }
                 out.push(Out::Down(vk));
                 Decision::inject(out)
+            }
+        }
+    }
+
+    fn mark_used(&mut self) {
+        for w in [Which::Cmd, Which::Opt] {
+            if let Role::Held { vk, .. } = *self.role_mut(w) {
+                *self.role_mut(w) = Role::Held { vk, used: true };
             }
         }
     }
@@ -558,6 +573,23 @@ mod tests {
         assert!(mc.on_key(C, true, off).pass);
         assert!(mc.on_key(VK_CAPITAL, true, off).pass);
         assert!(mc.on_key(VK_CAPITAL, false, off).pass);
+    }
+
+    #[test]
+    fn cmd_shift_4_triggers_region_capture() {
+        use macwin_screenshot::CaptureMode;
+        let mut mc = Machine::new(Arc::new(Compiled::from_config(&EngineConfig::default()).0.with_capture_hotkeys(true)));
+        assert!(mc.on_key(VK_LSHIFT, true, ctx(0)).pass);
+        mc.on_key(VK_LMENU, true, ctx(1));
+        let d = mc.on_key(0x34, true, ctx(2));
+        assert_eq!(d.action, Some(Action::Capture(CaptureMode::Region, false)));
+        assert!(d.inject.is_empty() && !d.pass);
+        assert_eq!(mc.on_key(0x34, false, ctx(3)), Decision::block());
+        assert_eq!(mc.on_key(VK_LMENU, false, ctx(4)), Decision::block());
+        // Ctrl variant = clipboard only.
+        mc.on_key(VK_LCONTROL, true, ctx(5));
+        mc.on_key(VK_LMENU, true, ctx(6));
+        assert_eq!(mc.on_key(0x33, true, ctx(7)).action, Some(Action::Capture(CaptureMode::Fullscreen, true)));
     }
 
     #[test]

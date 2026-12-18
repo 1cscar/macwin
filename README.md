@@ -45,7 +45,7 @@ cargo tauri dev
 |---|---|---|
 | M1 | WH_KEYBOARD_LL 攔鍵 + Cmd/Option 映射、Caps Lock 短按/長按、IME 中英切換、Ctrl+Alt+M、OSD、系統匣 | ✅ |
 | M2 | 快捷鍵映射表、文字編輯鍵、排除清單 | 🟡 映射表/排除清單已可用；遊戲自動偵測未做 |
-| M3 | 截圖（WGC 框選/視窗/縮圖/標註） | ⏳ |
+| M3 | 截圖（WGC 框選/視窗/縮圖/標註） | ✅ |
 | M4 | 錄影（MF 硬體編碼 MP4） | ⏳ |
 | M5 | 管理員權限、開機自動啟動、自動更新、簽章 | ⏳ |
 
@@ -57,6 +57,11 @@ cargo tauri dev
 | Win | Option | Option+←/→ 單字移動、Option+Backspace 刪單字；單按仍開開始功能表；Win+E 等照舊 |
 | Caps Lock | — | 短按切中英（畫面中央顯示「中 / A」）、長按大寫鎖定；大寫開著時短按會關掉 |
 | Ctrl+Alt+M | — | 全域啟用/停用 |
+| Cmd+Shift+3 | — | 全螢幕截圖（所有螢幕合成一張） |
+| Cmd+Shift+4 | — | 框選截圖；再按空白鍵改成選視窗，Esc 取消 |
+| Ctrl+Cmd+Shift+3/4 | — | 只複製到剪貼簿，不存檔 |
+
+截圖後右下角會出現縮圖：點一下開啟標註（畫筆、螢光筆、方框、箭頭、文字、馬賽克），不理它會自動存檔，按右鍵立即存檔。預設存到桌面並同時複製到剪貼簿。
 
 Apple 鍵盤請在「鍵位與快捷鍵」把 Command 設成 Win、Option 設成 Alt。
 
@@ -67,6 +72,9 @@ Apple 鍵盤請在「鍵位與快捷鍵」把 Command 設成 Win、Option 設成
 3. 微軟注音：短按 Caps Lock 切中英並出現「中 / A」；按住 Caps Lock 開大寫。
 4. Ctrl+Alt+M 停用後 Alt+C 不再複製；再按一次恢復。
 5. 開遠端桌面（mstsc）時按鍵原樣傳入。
+6. Alt+Shift+4 框選一塊、空白鍵切成選視窗；點縮圖開啟標註，畫箭頭後按「儲存」，桌面出現檔案且剪貼簿可貼上。
+
+開發用的截圖測試程式：`cargo run -p macwin-screenshot --example grab -- out.png`（擷取整個桌面）。
 
 ## 設定
 

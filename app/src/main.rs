@@ -2,12 +2,15 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use macwin_engine::{Config, Engine, EngineEvent, Status};
+use base64::Engine as _;
+use macwin_engine::{CaptureEvent, CaptureMode, Config, Engine, EngineEvent, Status};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, WindowEvent, Wry};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry};
 
 struct AppState {
     engine: Option<Engine>,
@@ -15,7 +18,11 @@ struct AppState {
     /// Config warnings / engine start errors, shown in the UI.
     notices: Mutex<Vec<String>>,
     tray_toggle: CheckMenuItem<Wry>,
+    /// Captures waiting in an annotate window: id → (temp png, final path).
+    pending: Mutex<HashMap<u32, (PathBuf, PathBuf)>>,
 }
+
+static NEXT_ANNOTATE: AtomicU32 = AtomicU32::new(1);
 
 impl AppState {
     fn engine(&self) -> Result<&Engine, String> {
@@ -86,6 +93,94 @@ fn open_config_file(state: tauri::State<AppState>) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// Screenshot from the UI: hide our window first so it is not in the shot.
+#[tauri::command]
+fn capture(app: AppHandle, state: tauri::State<AppState>, mode: CaptureMode, clipboard_only: bool) -> Result<(), String> {
+    let engine = state.engine()?;
+    let mut delay = 0;
+    if let Some(w) = app.get_webview_window("main") {
+        if w.is_visible().unwrap_or(false) {
+            let _ = w.hide();
+            delay = 350;
+        }
+    }
+    engine.capture(mode, clipboard_only, delay);
+    Ok(())
+}
+
+fn pending(state: &AppState, id: u32) -> Result<(PathBuf, PathBuf), String> {
+    state.pending.lock().unwrap().get(&id).cloned().ok_or_else(|| "這張截圖已處理".to_string())
+}
+
+fn decode_data_url(data_url: &str) -> Result<Vec<u8>, String> {
+    let b64 = data_url.split_once(",").map(|x| x.1).unwrap_or(data_url);
+    base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e| e.to_string())
+}
+
+/// The capture being annotated, as a data URL, plus its target file name.
+#[tauri::command]
+fn annotate_image(state: tauri::State<AppState>, id: u32) -> Result<(String, String), String> {
+    let (temp, target) = pending(&state, id)?;
+    let bytes = std::fs::read(&temp).map_err(|e| e.to_string())?;
+    let name = target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    Ok((format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)), name))
+}
+
+/// Save the annotated PNG to the capture's target path. Returns that path.
+#[tauri::command]
+fn annotate_save(state: tauri::State<AppState>, id: u32, data_url: String) -> Result<String, String> {
+    let (temp, target) = pending(&state, id)?;
+    let copy = state.engine()?.config().screenshot.copy_clipboard;
+    macwin_engine::save_png(&decode_data_url(&data_url)?, &target, copy)?;
+    state.pending.lock().unwrap().remove(&id);
+    let _ = std::fs::remove_file(temp);
+    Ok(target.display().to_string())
+}
+
+#[tauri::command]
+fn annotate_copy(data_url: String) -> Result<(), String> {
+    macwin_engine::copy_png(&decode_data_url(&data_url)?)
+}
+
+/// Throw the capture away (nothing is saved).
+#[tauri::command]
+fn annotate_discard(state: tauri::State<AppState>, id: u32) {
+    if let Some((temp, _)) = state.pending.lock().unwrap().remove(&id) {
+        let _ = std::fs::remove_file(temp);
+    }
+}
+
+/// An annotate window closed without Save/Discard: keep the original, like macOS.
+fn finish_annotate_window(app: &AppHandle, label: &str) {
+    let Some(id) = label.strip_prefix("annotate-").and_then(|s| s.parse::<u32>().ok()) else { return };
+    let st = app.state::<AppState>();
+    let entry = st.pending.lock().unwrap().remove(&id);
+    if let Some((temp, target)) = entry {
+        if std::fs::rename(&temp, &target).is_err()
+            && std::fs::copy(&temp, &target).is_ok() {
+                let _ = std::fs::remove_file(&temp);
+            }
+        let _ = app.emit("engine-event", EngineEvent::Capture(CaptureEvent::Saved { path: target.display().to_string() }));
+    }
+}
+
+fn open_annotator(app: &AppHandle, temp: &str, target: &str) {
+    let id = NEXT_ANNOTATE.fetch_add(1, Ordering::Relaxed);
+    if let Some(st) = app.try_state::<AppState>() {
+        st.pending.lock().unwrap().insert(id, (PathBuf::from(temp), PathBuf::from(target)));
+    }
+    let built = WebviewWindowBuilder::new(app, format!("annotate-{id}"), WebviewUrl::App(format!("index.html#annotate={id}").into()))
+        .title("標註截圖 — MacWin")
+        .inner_size(1100.0, 760.0)
+        .min_inner_size(640.0, 420.0)
+        .center()
+        .focused(true)
+        .build();
+    if built.is_err() {
+        finish_annotate_window(app, &format!("annotate-{id}"));
+    }
+}
+
 fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
@@ -95,6 +190,10 @@ fn show_main(app: &AppHandle) {
 }
 
 fn on_engine_event(app: &AppHandle, ev: EngineEvent) {
+    if let EngineEvent::Capture(CaptureEvent::Annotate { temp, target }) = &ev {
+        open_annotator(app, temp, target);
+        return;
+    }
     if let EngineEvent::Enabled(on) = ev {
         if let Some(st) = app.try_state::<AppState>() {
             let _ = st.tray_toggle.set_checked(on);
@@ -119,8 +218,11 @@ fn main() {
             let open = MenuItem::with_id(app, "open", "開啟設定…", true, None::<&str>)?;
             let edit = MenuItem::with_id(app, "edit", "編輯設定檔（TOML）", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "結束 MacWin", true, None::<&str>)?;
+            let shot_full = MenuItem::with_id(app, "shot_full", "擷取全螢幕（⌘⇧3）", true, None::<&str>)?;
+            let shot_region = MenuItem::with_id(app, "shot_region", "框選截圖（⌘⇧4）", true, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
-            let menu = Menu::with_items(app, &[&toggle, &open, &edit, &sep, &quit])?;
+            let sep2 = PredefinedMenuItem::separator(app)?;
+            let menu = Menu::with_items(app, &[&toggle, &sep, &shot_full, &shot_region, &sep2, &open, &edit, &quit])?;
 
             let handle = app.handle().clone();
             let engine = match Engine::start(config, Box::new(move |ev| on_engine_event(&handle, ev))) {
@@ -133,7 +235,7 @@ fn main() {
                     None
                 }
             };
-            app.manage(AppState { engine, path, notices: Mutex::new(notices), tray_toggle: toggle });
+            app.manage(AppState { engine, path, notices: Mutex::new(notices), tray_toggle: toggle, pending: Mutex::new(HashMap::new()) });
 
             TrayIconBuilder::with_id("main")
                 .icon(app.default_window_icon().cloned().expect("icon"))
@@ -152,6 +254,13 @@ fn main() {
                         "edit" => {
                             let _ = std::process::Command::new("notepad.exe").arg(&st.path).spawn();
                         }
+                        "shot_full" | "shot_region" => {
+                            if let Some(e) = &st.engine {
+                                let mode = if event.id.as_ref() == "shot_full" { CaptureMode::Fullscreen } else { CaptureMode::Region };
+                                // Let the tray menu close before the screen is grabbed.
+                                e.capture(mode, false, 250);
+                            }
+                        }
                         "quit" => app.exit(0),
                         _ => {}
                     }
@@ -165,10 +274,14 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Closing the window keeps MacWin running in the tray.
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                let _ = window.hide();
-                api.prevent_close();
+            if window.label() == "main" {
+                // Closing the settings window keeps MacWin running in the tray.
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    let _ = window.hide();
+                    api.prevent_close();
+                }
+            } else if let WindowEvent::Destroyed = event {
+                finish_annotate_window(window.app_handle(), window.label());
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -181,7 +294,12 @@ fn main() {
             set_enabled,
             test_osd,
             config_path,
-            open_config_file
+            open_config_file,
+            capture,
+            annotate_image,
+            annotate_save,
+            annotate_copy,
+            annotate_discard
         ])
         .run(tauri::generate_context!())
         .expect("error while running MacWin");

@@ -11,3 +11,4 @@ toml = { workspace = true }
 windows = { workspace = true }
 macwin-ime = { path = "../ime" }
 macwin-osd = { path = "../osd" }
+macwin-screenshot = { path = "../screenshot" }

@@ -22,13 +22,21 @@ type Config = {
   engine: EngineConfig;
   ime: { per_app_state: boolean; toggle_method: "auto" | "imm" | "shift" | "ctrl_space" };
   osd: { enabled: boolean; duration_ms: number };
+  screenshot: ScreenshotConfig;
   [section: string]: unknown;
 };
+type ScreenshotConfig = { hotkeys: boolean; save_dir: string; copy_clipboard: boolean; thumbnail: boolean; thumbnail_seconds: number };
+type CaptureEvent =
+  | { kind: "saved"; path: string }
+  | { kind: "copied" }
+  | { kind: "annotate"; temp: string; target: string }
+  | { kind: "failed"; error: string };
 type Status = { enabled: boolean; excluded: boolean; foreground: string; ime: "Chinese" | "English" | null };
 type EngineEvent =
   | { type: "enabled"; value: boolean }
   | { type: "ime"; value: "Chinese" | "English" }
-  | { type: "foreground"; value: { exe: string; excluded: boolean } };
+  | { type: "foreground"; value: { exe: string; excluded: boolean } }
+  | { type: "capture"; value: CaptureEvent };
 
 const PAGES = ["總覽", "鍵位與快捷鍵", "中英切換", "排除清單", "截圖", "錄影", "設定檔"] as const;
 type Page = (typeof PAGES)[number];
@@ -62,6 +70,13 @@ export default function App() {
     invoke<string[]>("take_notices").then((n) => n.length && setNotices(n));
     refresh();
     const un = listen<EngineEvent>("engine-event", ({ payload }) => {
+      if (payload.type === "capture") {
+        const c = payload.value;
+        if (c.kind === "saved") flash(`已儲存：${c.path.split(/[\\/]/).pop()}`);
+        if (c.kind === "copied") flash("已複製到剪貼簿");
+        if (c.kind === "failed") setNotices((n) => [...n, `截圖失敗：${c.error}`]);
+        return;
+      }
       setStatus((s) => {
         if (!s) return s;
         if (payload.type === "enabled") return { ...s, enabled: payload.value };
@@ -151,7 +166,7 @@ export default function App() {
             {page === "鍵位與快捷鍵" && <Keys config={config} setEngine={setEngine} />}
             {page === "中英切換" && <Ime config={config} edit={edit} setEngine={setEngine} />}
             {page === "排除清單" && <Exclusions config={config} status={status} setEngine={setEngine} />}
-            {page === "截圖" && <Soon milestone="M3" text="Cmd+Shift+3 全螢幕、Cmd+Shift+4 框選、再按空白鍵選視窗；右下角縮圖可標註，自動存到桌面並複製到剪貼簿。" />}
+            {page === "截圖" && <Screenshot config={config} edit={edit} />}
             {page === "錄影" && <Soon milestone="M4" text="Cmd+Shift+5 叫出工具列：全螢幕/區域、麥克風與系統聲音；Media Foundation 硬體編碼 MP4。" />}
             {page === "設定檔" && <ConfigFile onReload={refresh} setNotices={setNotices} flash={flash} />}
           </>
@@ -399,6 +414,42 @@ function Exclusions({ config, status, setEngine }: { config: Config; status: Sta
         <p className="hint">
           切到想排除的程式，再回來這頁——上次的前景程式是 <code>{status.foreground || "—"}</code>。
         </p>
+      </Card>
+    </section>
+  );
+}
+
+function Screenshot({ config, edit }: { config: Config; edit: (fn: (c: Config) => Config) => void }) {
+  const sc = config.screenshot;
+  const set = <K extends keyof ScreenshotConfig>(k: K, v: ScreenshotConfig[K]) => edit((c) => ({ ...c, screenshot: { ...c.screenshot, [k]: v } }));
+  const shoot = (mode: "fullscreen" | "region" | "window") => invoke("capture", { mode, clipboardOnly: false });
+  return (
+    <section className="stack">
+      <Card title="立即截圖">
+        <p className="hint">按下後設定視窗會先隱藏。框選時拖曳選範圍，空白鍵切換「選視窗」，Esc 取消。</p>
+        <div className="btns">
+          <button className="primary" onClick={() => shoot("fullscreen")}>全螢幕（⌘⇧3）</button>
+          <button className="ghost" onClick={() => shoot("region")}>框選（⌘⇧4）</button>
+          <button className="ghost" onClick={() => shoot("window")}>選視窗（⌘⇧4 → 空白鍵）</button>
+        </div>
+      </Card>
+      <Card title="快捷鍵">
+        <Toggle label="啟用 Cmd+Shift+3 / 4" hint="再加 Ctrl（⌃⌘⇧3/4）只複製到剪貼簿、不存檔" checked={sc.hotkeys} onChange={(v) => set("hotkeys", v)} />
+      </Card>
+      <Card title="儲存">
+        <label className="row">
+          <div>
+            <div className="row-label">存檔位置</div>
+            <div className="hint">填 Desktop 或資料夾完整路徑，例：D:\截圖</div>
+          </div>
+          <input className="text" value={sc.save_dir} onChange={(e) => set("save_dir", e.target.value)} />
+        </label>
+        <Toggle label="同時複製到剪貼簿" checked={sc.copy_clipboard} onChange={(v) => set("copy_clipboard", v)} />
+        <Toggle label="右下角顯示縮圖" hint="點縮圖開啟標註；不理它會自動存檔；按右鍵立即存檔" checked={sc.thumbnail} onChange={(v) => set("thumbnail", v)} />
+        <label className="row">
+          <div className="row-label">縮圖停留：{sc.thumbnail_seconds} 秒</div>
+          <input type="range" min={2} max={15} value={sc.thumbnail_seconds} onChange={(e) => set("thumbnail_seconds", Number(e.target.value))} />
+        </label>
       </Card>
     </section>
   );

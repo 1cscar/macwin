@@ -3,6 +3,7 @@
 use crate::keys::{m, Chord, VK_BACK, VK_DOWN, VK_END, VK_F4, VK_HOME, VK_LEFT, VK_RIGHT, VK_UP};
 use macwin_ime::ImeConfig;
 use macwin_osd::OsdConfig;
+use macwin_screenshot::{CaptureMode, ScreenshotConfig};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -94,6 +95,7 @@ pub struct Config {
     pub engine: EngineConfig,
     pub ime: ImeConfig,
     pub osd: OsdConfig,
+    pub screenshot: ScreenshotConfig,
     #[serde(flatten)]
     pub extra: toml::Table,
 }
@@ -151,6 +153,8 @@ pub struct Compiled {
     pub hotkey: Option<Chord>,
     /// (from mods incl. CMD/OPT/SHIFT/CTRL, vk) → output chord sequence.
     pub map: HashMap<Chord, Vec<Chord>>,
+    /// Exact chords that trigger an engine action instead of keys.
+    pub actions: HashMap<Chord, crate::machine::Action>,
 }
 
 impl Compiled {
@@ -214,10 +218,32 @@ impl Compiled {
                 tap_threshold_ms: c.tap_threshold_ms.clamp(80, 2000),
                 hotkey,
                 map,
+                actions: HashMap::new(),
             },
             warn,
         )
     }
+}
+
+impl Compiled {
+    /// Cmd+Shift+3/4 (and +Ctrl for clipboard-only), like macOS.
+    pub fn with_capture_hotkeys(mut self, on: bool) -> Self {
+        use crate::machine::Action::Capture;
+        self.actions.clear();
+        if on {
+            for (vk, mode) in [(0x33, CaptureMode::Fullscreen), (0x34, CaptureMode::Region)] {
+                self.actions.insert(Chord::new(m::CMD | m::SHIFT, vk), Capture(mode, false));
+                self.actions.insert(Chord::new(m::CMD | m::SHIFT | m::CTRL, vk), Capture(mode, true));
+            }
+        }
+        self
+    }
+}
+
+/// Compile the hook tables for a whole config.
+pub fn compile(c: &Config) -> (Compiled, Vec<String>) {
+    let (comp, warn) = Compiled::from_config(&c.engine);
+    (comp.with_capture_hotkeys(c.screenshot.hotkeys), warn)
 }
 
 /// Case-insensitive glob match supporting `*` and `?`.
@@ -261,7 +287,8 @@ mod tests {
         assert_eq!(c.engine, EngineConfig::default());
         assert_eq!(c.ime, ImeConfig::default());
         assert_eq!(c.osd, OsdConfig::default());
-        assert!(c.extra.contains_key("screenshot"));
+        assert_eq!(c.screenshot, ScreenshotConfig::default());
+        assert!(c.extra.contains_key("recorder"));
     }
 
     #[test]

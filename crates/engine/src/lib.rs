@@ -15,8 +15,9 @@ pub mod machine;
 pub use config::{Config, EngineConfig, ModKey, Shortcut};
 pub use macwin_ime::{ImeConfig, ImeLanguage, ToggleMethod};
 pub use macwin_osd::{OsdConfig, OsdMessage};
+pub use macwin_screenshot::{copy_png, save_png, CaptureMode, ScreenshotConfig};
 
-use config::Compiled;
+use config::compile;
 use machine::{Action, Ctx, Machine, Out};
 use macwin_ime::{ImeBridge, INJECT_TAG};
 use macwin_osd::Osd;
@@ -51,6 +52,18 @@ pub enum EngineEvent {
     Enabled(bool),
     Ime(ImeLanguage),
     Foreground { exe: String, excluded: bool },
+    Capture(CaptureEvent),
+}
+
+/// Result of a screenshot, for the UI.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CaptureEvent {
+    Saved { path: String },
+    Copied,
+    /// Thumbnail clicked: open the annotator on `temp`, save to `target`.
+    Annotate { temp: String, target: String },
+    Failed { error: String },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -68,6 +81,7 @@ enum Cmd {
     EnabledChanged(bool),
     Osd(String),
     Reconfigure,
+    Capture(CaptureMode, bool, u32),
 }
 
 struct Shared {
@@ -108,7 +122,7 @@ pub struct Engine {
 impl Engine {
     /// Install the hook and start the worker. Returns config warnings alongside.
     pub fn start(config: Config, listener: Listener) -> Result<(Engine, Vec<String>), String> {
-        let (compiled, warnings) = Compiled::from_config(&config.engine);
+        let (compiled, warnings) = compile(&config);
         let shared = Arc::new(Shared {
             enabled: AtomicBool::new(config.engine.enabled),
             config: RwLock::new(config),
@@ -145,7 +159,7 @@ impl Engine {
 
     /// Apply a new configuration live. Returns warnings for skipped entries.
     pub fn set_config(&self, config: Config) -> Vec<String> {
-        let (compiled, warnings) = Compiled::from_config(&config.engine);
+        let (compiled, warnings) = compile(&config);
         let enabled = config.engine.enabled;
         self.shared.machine.lock().unwrap().set_config(Arc::new(compiled));
         *self.shared.config.write().unwrap() = config;
@@ -169,6 +183,11 @@ impl Engine {
 
     pub fn show_osd(&self, text: impl Into<String>) {
         self.shared.post(Cmd::Osd(text.into()));
+    }
+
+    /// Take a screenshot (also what Cmd+Shift+3/4 do). `delay_ms` lets the UI hide first.
+    pub fn capture(&self, mode: CaptureMode, clipboard_only: bool, delay_ms: u32) {
+        self.shared.post(Cmd::Capture(mode, clipboard_only, delay_ms));
     }
 
     pub fn status(&self) -> Status {
@@ -233,6 +252,7 @@ unsafe extern "system" fn ll_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT 
                     sh.post(Cmd::EnabledChanged(on));
                 }
                 Some(Action::ToggleIme) => sh.post(Cmd::ToggleIme),
+                Some(Action::Capture(mode, clip)) => sh.post(Cmd::Capture(mode, clip, 0)),
                 None => {}
             }
             if !d.pass {
@@ -341,6 +361,32 @@ fn drain(sh: &Shared) {
                     if let Some(o) = &w.osd {
                         o.show_text(&text);
                     }
+                }
+                Cmd::Capture(mode, clip, delay) => {
+                    let cfg = sh.config.read().unwrap().screenshot.clone();
+                    let _ = std::thread::Builder::new().name("macwin-capture".into()).spawn(move || {
+                        if delay > 0 {
+                            std::thread::sleep(std::time::Duration::from_millis(delay as u64));
+                        }
+                        let ev = match macwin_screenshot::run(mode, clip, &cfg) {
+                            macwin_screenshot::Outcome::Saved(p) => CaptureEvent::Saved { path: p.display().to_string() },
+                            macwin_screenshot::Outcome::Copied => {
+                                if let Some(sh) = SHARED.get() {
+                                    sh.post(Cmd::Osd("已複製到剪貼簿".into()));
+                                }
+                                CaptureEvent::Copied
+                            }
+                            macwin_screenshot::Outcome::Annotate { temp, target } => CaptureEvent::Annotate {
+                                temp: temp.display().to_string(),
+                                target: target.display().to_string(),
+                            },
+                            macwin_screenshot::Outcome::Failed(error) => CaptureEvent::Failed { error },
+                            macwin_screenshot::Outcome::Cancelled => return,
+                        };
+                        if let Some(sh) = SHARED.get() {
+                            (sh.listener)(EngineEvent::Capture(ev));
+                        }
+                    });
                 }
                 Cmd::Reconfigure => {
                     let c = sh.config.read().unwrap();
