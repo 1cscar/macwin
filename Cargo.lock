@@ -1784,11 +1784,14 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "macwin-engine",
+ "macwin-recorder",
+ "macwin-screenshot",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-single-instance",
+ "windows 0.58.0",
 ]
 
 [[package]]
@@ -1797,6 +1800,7 @@ version = "0.1.0"
 dependencies = [
  "macwin-ime",
  "macwin-osd",
+ "macwin-recorder",
  "macwin-screenshot",
  "serde",
  "toml 0.8.23",
@@ -1823,7 +1827,9 @@ dependencies = [
 name = "macwin-recorder"
 version = "0.1.0"
 dependencies = [
+ "macwin-screenshot",
  "serde",
+ "windows 0.58.0",
 ]
 
 [[package]]

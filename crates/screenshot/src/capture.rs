@@ -184,6 +184,11 @@ unsafe fn read_texture(
 
 /// GDI BitBlt of a screen rectangle (fallback when WGC is unavailable).
 pub fn gdi(r: Rect) -> Image {
+    gdi_cursor(r, false)
+}
+
+/// GDI capture, optionally drawing the mouse cursor in (for recordings).
+pub fn gdi_cursor(r: Rect, cursor: bool) -> Image {
     let mut img = Image::new(r.w.max(1) as u32, r.h.max(1) as u32);
     unsafe {
         let screen = GetDC(None);
@@ -191,6 +196,22 @@ pub fn gdi(r: Rect) -> Image {
         let bmp = CreateCompatibleBitmap(screen, r.w, r.h);
         let old = SelectObject(mem, HGDIOBJ(bmp.0));
         let _ = BitBlt(mem, 0, 0, r.w, r.h, screen, r.x, r.y, SRCCOPY | CAPTUREBLT);
+        if cursor {
+            use windows::Win32::UI::WindowsAndMessaging::{DrawIconEx, GetCursorInfo, GetIconInfo, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, HICON, ICONINFO};
+            let mut ci = CURSORINFO { cbSize: std::mem::size_of::<CURSORINFO>() as u32, ..Default::default() };
+            if GetCursorInfo(&mut ci).is_ok() && ci.flags == CURSOR_SHOWING {
+                let icon = HICON(ci.hCursor.0);
+                let mut ii = ICONINFO::default();
+                let (hx, hy) = if GetIconInfo(icon, &mut ii).is_ok() {
+                    let _ = DeleteObject(HGDIOBJ(ii.hbmMask.0));
+                    let _ = DeleteObject(HGDIOBJ(ii.hbmColor.0));
+                    (ii.xHotspot as i32, ii.yHotspot as i32)
+                } else {
+                    (0, 0)
+                };
+                let _ = DrawIconEx(mem, ci.ptScreenPos.x - r.x - hx, ci.ptScreenPos.y - r.y - hy, icon, 0, 0, 0, None, DI_NORMAL);
+            }
+        }
         SelectObject(mem, old);
         let mut bi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {

@@ -38,7 +38,9 @@ thumbnail = true             # 右下角縮圖：點一下標註，不理它自�
 thumbnail_seconds = 5        # 縮圖停留秒數
 
 [recorder]
-encoder = "h264"             # h264 | hevc | av1（硬體編碼）
-mic = false
-system_audio = true
-show_clicks = false          # 錄入滑鼠點擊
+encoder = "h264"             # h264 | hevc | av1（硬體編碼；不支援時自動退回 h264）
+fps = 30                     # 每秒影格數（10–60）
+mic = false                  # 錄麥克風
+system_audio = true          # 錄系統聲音
+show_clicks = false          # 錄影時在滑鼠點擊處顯示圓圈
+save_dir = "Desktop"         # Desktop 或指定資料夾的完整路徑

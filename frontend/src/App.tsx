@@ -23,8 +23,14 @@ type Config = {
   ime: { per_app_state: boolean; toggle_method: "auto" | "imm" | "shift" | "ctrl_space" };
   osd: { enabled: boolean; duration_ms: number };
   screenshot: ScreenshotConfig;
+  recorder: RecorderConfig;
   [section: string]: unknown;
 };
+type RecorderConfig = { encoder: "h264" | "hevc" | "av1"; fps: number; mic: boolean; system_audio: boolean; show_clicks: boolean; save_dir: string };
+type RecEvent =
+  | { state: "started"; path: string; width: number; height: number; hardware: boolean; warnings: string[] }
+  | { state: "saved"; path: string }
+  | { state: "failed"; error: string };
 type ScreenshotConfig = { hotkeys: boolean; save_dir: string; copy_clipboard: boolean; thumbnail: boolean; thumbnail_seconds: number };
 type CaptureEvent =
   | { kind: "saved"; path: string }
@@ -85,8 +91,14 @@ export default function App() {
       });
       if (payload.type === "enabled") setConfig((c) => c && { ...c, engine: { ...c.engine, enabled: payload.value } });
     });
+    const un2 = listen<RecEvent>("recording", ({ payload }) => {
+      if (payload.state === "started" && payload.warnings.length) setNotices((n) => [...n, ...payload.warnings]);
+      if (payload.state === "saved") flash(`錄影已儲存：${payload.path.split(/[\\/]/).pop()}`);
+      if (payload.state === "failed") setNotices((n) => [...n, `錄影失敗：${payload.error}`]);
+    });
     return () => {
       un.then((f) => f());
+      un2.then((f) => f());
     };
   }, [refresh]);
 
@@ -167,7 +179,7 @@ export default function App() {
             {page === "中英切換" && <Ime config={config} edit={edit} setEngine={setEngine} />}
             {page === "排除清單" && <Exclusions config={config} status={status} setEngine={setEngine} />}
             {page === "截圖" && <Screenshot config={config} edit={edit} />}
-            {page === "錄影" && <Soon milestone="M4" text="Cmd+Shift+5 叫出工具列：全螢幕/區域、麥克風與系統聲音；Media Foundation 硬體編碼 MP4。" />}
+            {page === "錄影" && <Recorder config={config} edit={edit} />}
             {page === "設定檔" && <ConfigFile onReload={refresh} setNotices={setNotices} flash={flash} />}
           </>
         )}
@@ -455,15 +467,56 @@ function Screenshot({ config, edit }: { config: Config; edit: (fn: (c: Config) =
   );
 }
 
-function Soon({ milestone, text }: { milestone: string; text: string }) {
+function Recorder({ config, edit }: { config: Config; edit: (fn: (c: Config) => Config) => void }) {
+  const r = config.recorder;
+  const set = <K extends keyof RecorderConfig>(k: K, v: RecorderConfig[K]) => edit((c) => ({ ...c, recorder: { ...c.recorder, [k]: v } }));
   return (
     <section className="stack">
-      <Card title={`開發中（${milestone}）`}>
-        <p className="hint">{text}</p>
+      <Card title="開始錄影">
+        <p className="hint">按 ⌘⇧5（Alt+Shift+5）叫出工具列；錄影中再按一次、點畫面上方的「停止」或系統匣圖示即可停止。</p>
+        <div className="btns">
+          <button className="primary" onClick={() => invoke("capture_bar")}>開啟工具列</button>
+          <button className="ghost" onClick={() => invoke("record_start", { region: false })}>錄製整個螢幕</button>
+          <button className="ghost" onClick={() => invoke("record_start", { region: true })}>錄製選取範圍</button>
+        </div>
+      </Card>
+      <Card title="聲音與畫面">
+        <Toggle label="錄製系統聲音" checked={r.system_audio} onChange={(v) => set("system_audio", v)} />
+        <Toggle label="錄製麥克風" checked={r.mic} onChange={(v) => set("mic", v)} />
+        <Toggle label="顯示滑鼠點擊" hint="點擊處出現圓圈（左鍵藍、右鍵紅），會一起錄進影片" checked={r.show_clicks} onChange={(v) => set("show_clicks", v)} />
+        <Select
+          label="編碼"
+          hint="使用顯示卡硬體編碼；不支援時自動改用 H.264"
+          value={r.encoder}
+          options={[
+            ["h264", "H.264（相容性最好）"],
+            ["hevc", "HEVC / H.265（檔案較小）"],
+            ["av1", "AV1（需較新顯示卡）"],
+          ]}
+          onChange={(v) => set("encoder", v)}
+        />
+        <Select
+          label="每秒影格"
+          value={String(r.fps)}
+          options={[
+            ["24", "24 fps"],
+            ["30", "30 fps"],
+            ["60", "60 fps"],
+          ]}
+          onChange={(v) => set("fps", Number(v))}
+        />
+        <label className="row">
+          <div>
+            <div className="row-label">存檔位置</div>
+            <div className="hint">Desktop 或資料夾完整路徑</div>
+          </div>
+          <input className="text" value={r.save_dir} onChange={(e) => set("save_dir", e.target.value)} />
+        </label>
       </Card>
     </section>
   );
 }
+
 
 function ConfigFile({ onReload, setNotices, flash }: { onReload: () => void; setNotices: (n: string[]) => void; flash: (m: string) => void }) {
   const [path, setPath] = useState("");

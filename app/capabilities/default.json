@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Settings window and screenshot annotator",
-  "windows": ["main", "annotate-*"],
-  "permissions": ["core:default"]
+  "description": "Settings window, screenshot annotator, capture toolbar and recording pill",
+  "windows": ["main", "annotate-*", "capturebar", "recbar"],
+  "permissions": ["core:default", "core:window:allow-close", "core:window:allow-start-dragging"]
 }

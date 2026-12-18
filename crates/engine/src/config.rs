@@ -3,6 +3,7 @@
 use crate::keys::{m, Chord, VK_BACK, VK_DOWN, VK_END, VK_F4, VK_HOME, VK_LEFT, VK_RIGHT, VK_UP};
 use macwin_ime::ImeConfig;
 use macwin_osd::OsdConfig;
+use macwin_recorder::RecordingConfig;
 use macwin_screenshot::{CaptureMode, ScreenshotConfig};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -96,6 +97,7 @@ pub struct Config {
     pub ime: ImeConfig,
     pub osd: OsdConfig,
     pub screenshot: ScreenshotConfig,
+    pub recorder: RecordingConfig,
     #[serde(flatten)]
     pub extra: toml::Table,
 }
@@ -235,6 +237,7 @@ impl Compiled {
                 self.actions.insert(Chord::new(m::CMD | m::SHIFT, vk), Capture(mode, false));
                 self.actions.insert(Chord::new(m::CMD | m::SHIFT | m::CTRL, vk), Capture(mode, true));
             }
+            self.actions.insert(Chord::new(m::CMD | m::SHIFT, 0x35), crate::machine::Action::CaptureBar);
         }
         self
     }
@@ -288,7 +291,7 @@ mod tests {
         assert_eq!(c.ime, ImeConfig::default());
         assert_eq!(c.osd, OsdConfig::default());
         assert_eq!(c.screenshot, ScreenshotConfig::default());
-        assert!(c.extra.contains_key("recorder"));
+        assert_eq!(c.recorder, RecordingConfig::default());
     }
 
     #[test]

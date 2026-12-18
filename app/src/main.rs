@@ -2,6 +2,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod record;
+
 use base64::Engine as _;
 use macwin_engine::{CaptureEvent, CaptureMode, Config, Engine, EngineEvent, Status};
 use std::collections::HashMap;
@@ -104,6 +106,10 @@ fn capture(app: AppHandle, state: tauri::State<AppState>, mode: CaptureMode, cli
             delay = 350;
         }
     }
+    if let Some(w) = app.get_webview_window("capturebar") {
+        let _ = w.close();
+        delay = delay.max(300);
+    }
     engine.capture(mode, clipboard_only, delay);
     Ok(())
 }
@@ -181,6 +187,31 @@ fn open_annotator(app: &AppHandle, temp: &str, target: &str) {
     }
 }
 
+#[tauri::command]
+async fn capture_bar(app: AppHandle) {
+    record::capture_bar(&app);
+}
+
+#[tauri::command]
+fn record_start(app: AppHandle, region: bool) -> Result<(), String> {
+    record::start(&app, region)
+}
+
+#[tauri::command]
+fn record_stop(app: AppHandle) {
+    record::stop(&app);
+}
+
+#[tauri::command]
+fn record_status(app: AppHandle) -> Option<record::RecStatus> {
+    record::status(&app)
+}
+
+#[tauri::command]
+fn set_recorder(app: AppHandle, recorder: macwin_engine::RecordingConfig) -> Result<(), String> {
+    record::set_config(&app, recorder)
+}
+
 fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
@@ -190,6 +221,13 @@ fn show_main(app: &AppHandle) {
 }
 
 fn on_engine_event(app: &AppHandle, ev: EngineEvent) {
+    if let EngineEvent::CaptureBar = ev {
+        let app = app.clone();
+        let a2 = app.clone();
+        // Windows must be created off the hook/worker threads' critical path.
+        let _ = app.run_on_main_thread(move || record::capture_bar(&a2));
+        return;
+    }
     if let EngineEvent::Capture(CaptureEvent::Annotate { temp, target }) = &ev {
         open_annotator(app, temp, target);
         return;
@@ -220,9 +258,10 @@ fn main() {
             let quit = MenuItem::with_id(app, "quit", "結束 MacWin", true, None::<&str>)?;
             let shot_full = MenuItem::with_id(app, "shot_full", "擷取全螢幕（⌘⇧3）", true, None::<&str>)?;
             let shot_region = MenuItem::with_id(app, "shot_region", "框選截圖（⌘⇧4）", true, None::<&str>)?;
+            let rec_item = MenuItem::with_id(app, "record", "螢幕錄影…（⌘⇧5）", true, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
             let sep2 = PredefinedMenuItem::separator(app)?;
-            let menu = Menu::with_items(app, &[&toggle, &sep, &shot_full, &shot_region, &sep2, &open, &edit, &quit])?;
+            let menu = Menu::with_items(app, &[&toggle, &sep, &shot_full, &shot_region, &rec_item, &sep2, &open, &edit, &quit])?;
 
             let handle = app.handle().clone();
             let engine = match Engine::start(config, Box::new(move |ev| on_engine_event(&handle, ev))) {
@@ -236,6 +275,7 @@ fn main() {
                 }
             };
             app.manage(AppState { engine, path, notices: Mutex::new(notices), tray_toggle: toggle, pending: Mutex::new(HashMap::new()) });
+            app.manage(record::RecState::new(rec_item));
 
             TrayIconBuilder::with_id("main")
                 .icon(app.default_window_icon().cloned().expect("icon"))
@@ -261,13 +301,22 @@ fn main() {
                                 e.capture(mode, false, 250);
                             }
                         }
-                        "quit" => app.exit(0),
+                        "record" => record::capture_bar(app),
+                        "quit" => {
+                            record::stop(app);
+                            app.exit(0)
+                        }
                         _ => {}
                     }
                 })
                 .on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
-                        show_main(tray.app_handle());
+                        let app = tray.app_handle();
+                        if app.state::<record::RecState>().is_recording() {
+                            record::stop(app);
+                        } else {
+                            show_main(app);
+                        }
                     }
                 })
                 .build(app)?;
@@ -280,7 +329,7 @@ fn main() {
                     let _ = window.hide();
                     api.prevent_close();
                 }
-            } else if let WindowEvent::Destroyed = event {
+            } else if window.label().starts_with("annotate-") && matches!(event, WindowEvent::Destroyed) {
                 finish_annotate_window(window.app_handle(), window.label());
             }
         })
@@ -299,7 +348,12 @@ fn main() {
             annotate_image,
             annotate_save,
             annotate_copy,
-            annotate_discard
+            annotate_discard,
+            capture_bar,
+            record_start,
+            record_stop,
+            record_status,
+            set_recorder
         ])
         .run(tauri::generate_context!())
         .expect("error while running MacWin");

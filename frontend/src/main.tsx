@@ -1,8 +1,21 @@
 import { createRoot } from "react-dom/client";
 import Annotator from "./Annotator";
 import App from "./App";
+import CaptureBar from "./CaptureBar";
+import RecBar from "./RecBar";
 import "./styles.css";
 
-const annotate = /^#annotate=(\d+)/.exec(window.location.hash);
+const hash = window.location.hash;
+const annotate = /^#annotate=(\d+)/.exec(hash);
 
-createRoot(document.getElementById("root")!).render(annotate ? <Annotator id={Number(annotate[1])} /> : <App />);
+const view = annotate ? (
+  <Annotator id={Number(annotate[1])} />
+) : hash === "#capturebar" ? (
+  <CaptureBar />
+) : hash === "#recbar" ? (
+  <RecBar />
+) : (
+  <App />
+);
+
+createRoot(document.getElementById("root")!).render(view);

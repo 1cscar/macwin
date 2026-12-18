@@ -12,3 +12,4 @@ windows = { workspace = true }
 macwin-ime = { path = "../ime" }
 macwin-osd = { path = "../osd" }
 macwin-screenshot = { path = "../screenshot" }
+macwin-recorder = { path = "../recorder" }

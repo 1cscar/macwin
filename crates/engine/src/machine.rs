@@ -23,6 +23,8 @@ pub enum Action {
     ToggleIme,
     /// Screenshot; `true` = clipboard only.
     Capture(macwin_screenshot::CaptureMode, bool),
+    /// Cmd+Shift+5: screenshot / recording toolbar (or stop recording).
+    CaptureBar,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]

@@ -15,6 +15,7 @@ pub mod machine;
 pub use config::{Config, EngineConfig, ModKey, Shortcut};
 pub use macwin_ime::{ImeConfig, ImeLanguage, ToggleMethod};
 pub use macwin_osd::{OsdConfig, OsdMessage};
+pub use macwin_recorder::{EncoderPreset, RecordingConfig};
 pub use macwin_screenshot::{copy_png, save_png, CaptureMode, ScreenshotConfig};
 
 use config::compile;
@@ -53,6 +54,8 @@ pub enum EngineEvent {
     Ime(ImeLanguage),
     Foreground { exe: String, excluded: bool },
     Capture(CaptureEvent),
+    /// Cmd+Shift+5 pressed.
+    CaptureBar,
 }
 
 /// Result of a screenshot, for the UI.
@@ -82,6 +85,7 @@ enum Cmd {
     Osd(String),
     Reconfigure,
     Capture(CaptureMode, bool, u32),
+    Event(EngineEvent),
 }
 
 struct Shared {
@@ -253,6 +257,7 @@ unsafe extern "system" fn ll_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT 
                 }
                 Some(Action::ToggleIme) => sh.post(Cmd::ToggleIme),
                 Some(Action::Capture(mode, clip)) => sh.post(Cmd::Capture(mode, clip, 0)),
+                Some(Action::CaptureBar) => sh.post(Cmd::Event(EngineEvent::CaptureBar)),
                 None => {}
             }
             if !d.pass {
@@ -388,6 +393,7 @@ fn drain(sh: &Shared) {
                         }
                     });
                 }
+                Cmd::Event(ev) => (sh.listener)(ev),
                 Cmd::Reconfigure => {
                     let c = sh.config.read().unwrap();
                     w.ime.config = c.ime.clone();

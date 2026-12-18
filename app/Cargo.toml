@@ -12,6 +12,9 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 base64 = "0.23"
 macwin-engine = { path = "../crates/engine" }
+macwin-recorder = { path = "../crates/recorder" }
+macwin-screenshot = { path = "../crates/screenshot" }
+windows = { workspace = true }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

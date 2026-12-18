@@ -81,6 +81,25 @@ pub fn run(mode: CaptureMode, clipboard_only: bool, cfg: &ScreenshotConfig) -> O
     finish(img, clipboard_only, cfg)
 }
 
+/// Let the user pick a region (Space = window) on a frozen desktop, e.g. for recording.
+pub fn select_region() -> Option<image::Rect> {
+    if SELECTING.swap(true, Ordering::AcqRel) {
+        return None;
+    }
+    unsafe {
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    capture::init_thread();
+    thumb::close_current();
+    let desk = capture::desktop();
+    let r = match overlay::select(&desk, false) {
+        overlay::Selection::Region(r) | overlay::Selection::Window(_, r) => Some(r),
+        overlay::Selection::Cancel => None,
+    };
+    SELECTING.store(false, Ordering::Release);
+    r
+}
+
 fn grab(mode: CaptureMode) -> Option<Image> {
     let desk = capture::desktop();
     match mode {
