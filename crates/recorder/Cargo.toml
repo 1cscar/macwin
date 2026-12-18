@@ -1,0 +1,9 @@
+[package]
+name = "macwin-recorder"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Media Foundation hardware-encoded MP4 screen recorder"
+
+[dependencies]
+serde = { workspace = true }

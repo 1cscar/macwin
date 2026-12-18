@@ -1,0 +1,9 @@
+[package]
+name = "macwin-ime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "IMCC/TSF Chinese-English toggle bridge with per-app state"
+
+[dependencies]
+serde = { workspace = true }

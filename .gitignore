@@ -1,0 +1,17 @@
+# Rust
+/target
+**/target
+**/*.pdb
+
+# Tauri generated schemas
+/app/gen
+
+# Node / frontend
+/frontend/node_modules
+/frontend/dist
+
+# Editors / OS
+.vscode
+.idea
+*.log
+Thumbs.db

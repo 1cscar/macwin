@@ -1,0 +1,9 @@
+[package]
+name = "macwin-screenshot"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Windows.Graphics.Capture screenshots (region/window/thumbnail/annotate)"
+
+[dependencies]
+serde = { workspace = true }

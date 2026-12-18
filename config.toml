@@ -1,0 +1,29 @@
+# MacWin 設定檔（TOML）— 進階使用者可直接編輯
+# 路徑：%APPDATA%\MacWin\config.toml（預設），此份為預設值參考。
+
+[engine]
+enabled = true              # 全域開關狀態
+toggle_hotkey = "ctrl+alt+m" # 一鍵開關（启用/停用映射）
+tap_threshold_ms = 250       # Caps Lock 短按/長按判定（毫秒）
+remap_cmd_to_ctrl = true     # Cmd+C/V/X/Z/A/S/F/W → Ctrl 版
+remap_cmd_q_to_alt_f4 = true # Cmd+Q → Alt+F4
+text_edit_keys = true        # Cmd+←/→、Option+←/→、Cmd+Backspace
+exclusions = [               # 排除清單：process 名或視窗標題（含萬用字元）
+  "Parsec.*", "Sun jam.*", "Vmware.*", "VirtualBox.*", "TeamViewer.*"
+]
+
+[ime]
+per_app_state = false        # 每個 App 各自記住中英狀態
+prefer_ime = "auto"          # auto | binyin | 第三方
+
+[screenshot]
+save_dir = "Desktop"         # 或指定資料夾
+copy_clipboard = true        # 同時複製到剪貼簿
+thumbnail_seconds = 5        # 縮圖停留秒數（不理它自動存檔）
+annotate = true              # 點縮圖開啟標註
+
+[recorder]
+encoder = "h264"             # h264 | hevc | av1（硬體編碼）
+mic = false
+system_audio = true
+show_clicks = false           # 錄入滑鼠點擊

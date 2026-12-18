@@ -1,0 +1,9 @@
+[package]
+name = "macwin-osd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Center-screen OSD overlay (中/A) and tray menu"
+
+[dependencies]
+serde = { workspace = true }

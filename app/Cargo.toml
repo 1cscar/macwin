@@ -1,0 +1,15 @@
+[package]
+name = "macwin-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "MacWin desktop app (Tauri v2 host)"
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+macwin-engine = { path = "../crates/engine" }
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
