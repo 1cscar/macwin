@@ -12,12 +12,21 @@ enabled = true               # 全域開關狀態
 toggle_hotkey = "ctrl+alt+m" # 一鍵開關（實體按鍵）
 cmd_key = "alt"              # 當 Command 用的實體鍵：alt | win | none（Apple 鍵盤請設 win）
 option_key = "win"           # 當 Option 用的實體鍵：win | alt | none（Apple 鍵盤請設 alt）
-caps_lock_switch = true      # Caps Lock 短按切中英、長按大寫鎖定
+caps_lock_switch = true      # Caps Lock 按下立即切中英；長按改為大寫鎖定（同 macOS）
 tap_threshold_ms = 300       # 短按/長按判定（毫秒）
 remap_cmd_to_ctrl = true     # Cmd+<鍵> → Ctrl+<鍵>
+cmd_ctrl_all = true          # 所有字母、數字、標點都套用（同 macOS）；false 時只套用 cmd_ctrl_keys
 cmd_ctrl_keys = ["c", "v", "x", "z", "a", "s", "f", "w"]
 remap_cmd_q_to_alt_f4 = true # Cmd+Q → Alt+F4
-text_edit_keys = true        # Cmd+←/→ 行首行尾、Option+←/→ 單字、Cmd/Option+Backspace
+text_edit_keys = true        # Cmd+←/→ 行首行尾、Option+←/→/↑/↓ 單字段落、Cmd/Option+Backspace/Delete
+mac_system_keys = true       # Cmd+Space 搜尋、Cmd+H/M 最小化、Cmd+Option+Esc 工作管理員、Ctrl+Cmd+Q 鎖定、Ctrl+←/→ 切桌面、Ctrl+Space 切輸入法
+ctrl_text_keys = true        # 實體 Ctrl+A/E 行首行尾、Ctrl+F/B/N/P 移動、Ctrl+D/H/K 刪除（終端機除外）
+option_chars = true          # Option+字母輸入 Mac 特殊符號（å ∫ ç ∂ ©…）；關閉時 Win+字母照舊
+cmd_click = true             # Cmd+點擊 → Ctrl+點擊（新分頁開啟、複選）
+terminal_apps = [            # 這些程式用終端機快捷鍵（Cmd+C → Ctrl+Shift+C …）
+  "WindowsTerminal.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "conhost.exe", "OpenConsole.exe",
+  "wezterm-gui.exe", "alacritty.exe", "mintty.exe", "Tabby.exe", "Hyper.exe", "kitty.exe", "putty.exe",
+]
 # 自訂映射（優先於內建）。from 必須含 cmd 或 option；to 可用逗號串多個按鍵。
 # 例：{ from = "cmd+t", to = "ctrl+t" }、{ from = "cmd+shift+backspace", to = "shift+end, backspace" }
 shortcuts = []
@@ -38,6 +47,7 @@ duration_ms = 700            # 停留時間（毫秒）
 
 [screenshot]
 hotkeys = true               # Cmd+Shift+3 全螢幕、Cmd+Shift+4 框選（再按空白鍵選視窗）；加 Ctrl 只複製到剪貼簿
+native = true                # 使用 Windows 原生截圖（剪取工具、Win+PrtScn）；false 改用 MacWin 內建截圖
 save_dir = "Desktop"         # Desktop 或指定資料夾的完整路徑
 copy_clipboard = true        # 同時複製到剪貼簿
 thumbnail = true             # 右下角縮圖：點一下標註，不理它自動存檔

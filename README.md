@@ -19,30 +19,34 @@
 
 | 實體鍵 | 角色 | 行為 |
 |---|---|---|
-| Alt（空白鍵旁） | Command | Cmd+C/V/X/Z/A/S/F/W → Ctrl 版、Cmd+Q → Alt+F4、Cmd+←/→ 行首行尾、Cmd+↑/↓ 文件頭尾、Cmd+Backspace 刪到行首；其他組合（如 Cmd+Tab）照舊當 Alt 使用 |
-| Win | Option | Option+←/→ 以單字移動、Option+Backspace 刪一個單字；單按仍會打開開始功能表；Win+E 等組合照舊 |
-| Caps Lock | — | 短按切換中英，畫面中央會顯示「中」或「A」；長按是大寫鎖定；大寫開著時短按會把它關掉 |
+| Alt（空白鍵旁） | Command | 與 macOS 相同：Cmd+任何字母／數字／標點 → Ctrl 版（⌘C/V/X/Z/A/S/F/W/T/N…）、⌘⇧Z 重做、⌘Q 關閉程式、⌘H/⌘M 最小化、⌘. 取消、⌘[ / ⌘] 上一頁下一頁、⌘Space 搜尋、⌘⌥Esc 工作管理員、⌃⌘Q 鎖定、⌃⌘F 全螢幕、⌘+點擊 = Ctrl+點擊；Cmd+Tab 照舊切換程式 |
+| Win | Option | Option+字母輸入 Mac 特殊符號（⌥A=å、⌥C=ç、⌥2=™、⌥-=–…）、Option+←/→/↑/↓ 以單字／段落移動、Option+Backspace/Delete 刪一個字；單按仍開開始功能表 |
+| Ctrl | Control | 與 macOS 文字框相同：Ctrl+A/E 行首行尾、Ctrl+F/B/N/P 移動、Ctrl+D/H 刪字、Ctrl+K 刪到行尾；Ctrl+Space 切換輸入法；Ctrl+←/→ 切換桌面、Ctrl+↑ 工作檢視 |
+| Caps Lock | — | **按下的瞬間**就切換中英（約 10 ms 內出現「中 / A」提示）；按住超過 300 ms 改為大寫鎖定；大寫開著時按一下只會關掉它 |
 | Ctrl+Alt+M | — | 全域啟用／停用 |
+
+文字編輯：⌘←/→ 行首行尾、⌘↑/↓ 文件頭尾、⌘Backspace 刪到行首、⌘Delete 刪到行尾；加 Shift 即為選取。
+
+依程式自動調整：
+- **終端機**（Windows Terminal、PowerShell、cmd…）：⌘C/V/T/W/N/F/A 改送 Ctrl+Shift 版本、⌘K 清除畫面，Ctrl+A/E 等交給 shell 自己處理。
+- **檔案總管**：⌘Backspace 刪除檔案、⌘↑ 上一層、⌘↓ 開啟、⌘I 內容，跟 Finder 一樣。
 
 - **Apple 鍵盤**：在「鍵位與快捷鍵」把 Command 設成 Win、Option 設成 Alt。
 - **自訂映射**：可在介面或 TOML 新增，例如 `cmd+t → ctrl+t`。
-- **排除清單**：遠端桌面、VM 這類程式會原樣通過按鍵，避免被映射兩次。全螢幕遊戲、簡報期間也會自動暫停。
+- **排除清單**：遠端桌面、VM 這類程式會原樣通過按鍵，避免被映射兩次。全螢幕遊戲、簡報期間也會自動暫停；瀏覽器、播放器、編輯器全螢幕時則照常使用 Mac 鍵位。
 - **中英切換**：支援微軟注音／倉頡／拼音；第三方輸入法可改用 Shift 或 Ctrl+Space 切換。每個 App 可以各自記住中英狀態（選用）。
+- **例外**：⌥G 不會輸出 ©，因為 Windows 的 Xbox Game Bar 會直接攔截 Win+G，任何鍵盤程式都擋不住。
 
-### 截圖
+### 截圖（Windows 原生）
 
 | 快捷鍵 | 動作 |
 |---|---|
-| Cmd+Shift+3 | 全螢幕（所有螢幕合成一張） |
-| Cmd+Shift+4 | 框選範圍；再按空白鍵改成選取視窗，Esc 取消 |
-| Ctrl+Cmd+Shift+3／4 | 只複製到剪貼簿，不存檔 |
+| Cmd+Shift+3 | 全螢幕截圖（Windows 原生 Win+PrtScn，存到「圖片\螢幕擷取畫面」並複製到剪貼簿） |
+| Cmd+Shift+4 | 開啟 Windows 剪取工具的**矩形**選取，拖曳即可裁剪 |
+| Cmd+Shift+4 → 空白鍵 → 左鍵 | 切成**視窗**模式，點一下擷取該視窗；再按空白鍵切回矩形，Esc 取消 |
+| Ctrl+Cmd+Shift+3 | 全螢幕只複製到剪貼簿，不存檔 |
 
-截完後右下角會出現縮圖：
-- 點一下：開啟標註，有畫筆、螢光筆、方框、箭頭、文字、馬賽克可用。
-- 不理它：幾秒後自動存檔。
-- 按右鍵：立即存檔。
-
-預設存到桌面，同時複製到剪貼簿。
+截完會出現 Windows 的通知，點一下可在剪取工具裡標註。若想改用 MacWin 內建截圖（右下角縮圖、MacWin 標註工具），在「截圖」頁關閉「使用 Windows 原生截圖」。
 
 ### 錄影
 
@@ -94,6 +98,16 @@ cargo clippy --workspace --all-targets
 ```powershell
 cd frontend; npm run build; cd ../app
 ../frontend/node_modules/.bin/tauri build
+```
+
+端對端測試（會開一個測試視窗，用模擬的實體按鍵驗證所有映射，不會動到你的文件）：
+
+```powershell
+$env:MACWIN_TEST_INJECTED = "1"; Start-Process target\debug\macwin-app.exe
+```
+
+```powershell
+powershell -NoProfile -STA -ExecutionPolicy Bypass -File tools\e2e\run.ps1
 ```
 
 開發用的小工具：

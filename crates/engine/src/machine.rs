@@ -6,8 +6,11 @@
 //! * role + mapped key  → inject the mapped chord(s), the role never reaches Windows.
 //! * role + other key   → "flush": replay the role key down, then the key (Alt+Tab keeps working).
 //! * role tapped alone  → Option(Win) replays a Win tap (Start menu), Command(Alt) is swallowed.
+//!
+//! Caps Lock switches the input language on key *down* (no waiting for the
+//! release); holding it past the threshold reverts that and turns Caps Lock on.
 
-use crate::config::{Compiled, ModKey};
+use crate::config::{AppClass, Compiled, ModKey};
 use crate::keys::*;
 use std::sync::Arc;
 
@@ -15,6 +18,11 @@ use std::sync::Arc;
 pub enum Out {
     Down(u16),
     Up(u16),
+    /// Type one UTF-16 unit (KEYEVENTF_UNICODE down + up).
+    Char(u16),
+    /// Mouse button 0 = left, 1 = right, 2 = middle.
+    MouseDown(u8),
+    MouseUp(u8),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +33,12 @@ pub enum Action {
     Capture(macwin_screenshot::CaptureMode, bool),
     /// Cmd+Shift+5: screenshot / recording toolbar (or stop recording).
     CaptureBar,
+    /// Cmd+H / Cmd+M.
+    Minimize,
+    /// Cmd+Ctrl+Q.
+    LockScreen,
+    /// Space while the native snipping overlay is up: toggle window mode.
+    SnipToggleWindow,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -58,6 +72,16 @@ pub struct Ctx {
     pub active: bool,
     /// Caps Lock toggle is currently on.
     pub caps_on: bool,
+    /// Kind of app in the foreground (per-app shortcut tables).
+    pub app: AppClass,
+    /// The native snipping overlay we opened is up.
+    pub snip: bool,
+}
+
+impl Default for Ctx {
+    fn default() -> Self {
+        Self { time: 0, active: true, caps_on: false, app: AppClass::Default, snip: false }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,14 +99,24 @@ enum Which {
     Opt,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct CapsPress {
+    t0: u32,
+    /// Long press handled (or the tap only turned Caps Lock off).
+    done: bool,
+    /// We already switched the language on key down.
+    toggled: bool,
+}
+
 pub struct Machine {
     cfg: Arc<Compiled>,
     phys: [bool; 256],
     swallow_up: [bool; 256],
     cmd: Role,
     opt: Role,
-    /// Caps Lock pressed at (time, long-press already fired).
-    caps: Option<(u32, bool)>,
+    caps: Option<CapsPress>,
+    /// Mouse buttons currently pressed as Ctrl+click (Cmd+click).
+    ctrl_click: [bool; 3],
 }
 
 fn key_matches(k: ModKey, vk: u16) -> bool {
@@ -102,6 +136,7 @@ impl Machine {
             cmd: Role::Idle,
             opt: Role::Idle,
             caps: None,
+            ctrl_click: [false; 3],
         }
     }
 
@@ -187,16 +222,34 @@ impl Machine {
         }
     }
 
+    fn mark_used(&mut self) {
+        for w in [Which::Cmd, Which::Opt] {
+            if let Role::Held { vk, .. } = *self.role_mut(w) {
+                *self.role_mut(w) = Role::Held { vk, used: true };
+            }
+        }
+    }
+
+    fn swallow(&mut self, vk: u16) {
+        self.mark_used();
+        self.swallow_up[vk as usize] = true;
+    }
+
+    /// Per-app table first, then the default one.
+    fn lookup(&self, app: AppClass, c: Chord) -> Option<&Vec<Chord>> {
+        if app != AppClass::Default {
+            if let Some(s) = self.cfg.app_map.get(&(app, c)) {
+                return Some(s);
+            }
+        }
+        self.cfg.map.get(&c)
+    }
+
     fn on_down(&mut self, vk: u16, repeat: bool, ctx: Ctx) -> Decision {
         // 1. Global toggle hotkey works even while disabled.
         if let Some(hk) = self.cfg.hotkey {
             if vk == hk.vk && !repeat && self.phys_mods() == hk.mods {
-                self.swallow_up[vk as usize] = true;
-                for w in [Which::Cmd, Which::Opt] {
-                    if let Role::Held { vk, .. } = *self.role_mut(w) {
-                        *self.role_mut(w) = Role::Held { vk, used: true };
-                    }
-                }
+                self.swallow(vk);
                 return Decision::action(Action::ToggleEnabled);
             }
         }
@@ -225,21 +278,29 @@ impl Machine {
             };
         }
 
-        // 3. Caps Lock tap / hold.
+        // 3. Caps Lock: switch on press, revert + Caps Lock on long press.
         if vk == VK_CAPITAL && self.cfg.caps_lock_switch {
-            match self.caps {
+            return match self.caps.as_mut() {
                 None => {
-                    self.caps = Some((ctx.time, false));
-                    return Decision::block();
-                }
-                Some((t0, fired)) => {
-                    if !fired && ctx.time.wrapping_sub(t0) >= self.cfg.tap_threshold_ms {
-                        self.caps = Some((t0, true));
-                        return Decision::inject(caps_tap());
+                    if ctx.caps_on {
+                        // macOS: a tap while Caps Lock is on just turns it off.
+                        self.caps = Some(CapsPress { t0: ctx.time, done: true, toggled: false });
+                        Decision::inject(caps_tap())
+                    } else {
+                        self.caps = Some(CapsPress { t0: ctx.time, done: false, toggled: true });
+                        Decision::action(Action::ToggleIme)
                     }
-                    return Decision::block();
                 }
-            }
+                Some(p) => {
+                    if !p.done && ctx.time.wrapping_sub(p.t0) >= self.cfg.tap_threshold_ms {
+                        p.done = true;
+                        let revert = p.toggled.then_some(Action::ToggleIme);
+                        Decision { pass: false, inject: caps_tap(), action: revert }
+                    } else {
+                        Decision::block()
+                    }
+                }
+            };
         }
 
         // 4. Plain modifiers pass through untouched.
@@ -247,77 +308,111 @@ impl Machine {
             return Decision::pass();
         }
 
-        // 5. Regular key: is a role active?
         let cmd_on = self.cmd != Role::Idle;
         let opt_on = self.opt != Role::Idle;
+        let phys = self.passthrough_mods() & (m::CTRL | m::SHIFT | m::ALT | m::WIN);
+
+        // 5. Space in the native snipping overlay: rectangle ⇄ window (like Cmd+Shift+4, Space).
+        if ctx.snip && vk == VK_SPACE && !cmd_on && !opt_on && phys == 0 {
+            self.swallow(vk);
+            return Decision::action(Action::SnipToggleWindow);
+        }
+
+        // 6. No Mac role held: physical Ctrl keys (Ctrl+Space, Ctrl+A/E…, Ctrl+←/→).
         if !cmd_on && !opt_on {
+            if phys & m::CTRL != 0 && phys & (m::ALT | m::WIN) == 0 {
+                let exact = Chord::new(phys, vk);
+                if let Some(&a) = self.cfg.ctrl_actions.get(&exact) {
+                    self.swallow(vk);
+                    return Decision::action(a);
+                }
+                let text_ok = ctx.app != AppClass::Terminal;
+                let get = |c: Chord| {
+                    self.cfg
+                        .ctrl_sys
+                        .get(&c)
+                        .or_else(|| if text_ok { self.cfg.ctrl_text.get(&c) } else { None })
+                };
+                let found = get(exact).map(|s| (s.clone(), exact)).or_else(|| {
+                    let loose = Chord::new(phys & !m::SHIFT, vk);
+                    (phys & m::SHIFT != 0).then(|| get(loose).map(|s| (s.clone(), loose))).flatten()
+                });
+                if let Some((seq, from)) = found {
+                    self.swallow(vk);
+                    return Decision::inject(self.emit(&seq, from.mods));
+                }
+            }
             return Decision::pass();
         }
-        let phys = self.passthrough_mods() & (m::CTRL | m::SHIFT | m::ALT | m::WIN);
+
+        // 7. Command / Option combos.
         let roles = if cmd_on { m::CMD } else { 0 } | if opt_on { m::OPT } else { 0 };
         let exact = Chord::new(roles | phys, vk);
         if let Some(&a) = self.cfg.actions.get(&exact) {
-            self.mark_used();
-            self.swallow_up[vk as usize] = true;
+            self.swallow(vk);
             return Decision::action(a);
         }
-        let found = self.cfg.map.get(&exact).map(|s| (s.clone(), exact)).or_else(|| {
+        let found = self.lookup(ctx.app, exact).map(|s| (s.clone(), exact)).or_else(|| {
             // Fall back to ignoring Shift, which then stays held: Cmd+Shift+← = Shift+Home.
             if phys & m::SHIFT != 0 {
                 let loose = Chord::new(roles | (phys & !m::SHIFT), vk);
-                self.cfg.map.get(&loose).map(|s| (s.clone(), loose))
+                self.lookup(ctx.app, loose).map(|s| (s.clone(), loose))
             } else {
                 None
             }
         });
+        if let Some((seq, from)) = found {
+            self.swallow(vk);
+            return Decision::inject(self.emit(&seq, from.mods));
+        }
 
-        match found {
-            Some((seq, from)) => {
-                for w in [Which::Cmd, Which::Opt] {
-                    if let Role::Held { vk, .. } = *self.role_mut(w) {
-                        *self.role_mut(w) = Role::Held { vk, used: true };
-                    }
-                }
-                self.swallow_up[vk as usize] = true;
-                Decision::inject(self.emit(&seq, from.mods))
-            }
-            None => {
-                // Not ours: replay deferred role keys first so Windows sees e.g. Alt+Tab.
-                let mut out = Vec::new();
-                for w in [Which::Cmd, Which::Opt] {
-                    if let Role::Held { vk: rvk, .. } = *self.role_mut(w) {
-                        out.push(Out::Down(rvk));
-                        *self.role_mut(w) = Role::Flushed { vk: rvk };
-                    }
-                }
-                if out.is_empty() {
-                    return Decision::pass();
-                }
-                out.push(Out::Down(vk));
-                Decision::inject(out)
+        // 8. Option+key types the Mac special character (å ∫ ç …).
+        if opt_on && !cmd_on && phys & (m::CTRL | m::ALT | m::WIN) == 0 {
+            if let Some(&ch) = self.cfg.opt_chars.get(&(vk, phys & m::SHIFT != 0)) {
+                self.swallow(vk);
+                return Decision::inject(self.wrap_flushed(vec![Out::Char(ch)]));
             }
         }
+
+        // 9. Not ours: replay deferred role keys first so Windows sees e.g. Alt+Tab.
+        let mut out = Vec::new();
+        for w in [Which::Cmd, Which::Opt] {
+            if let Role::Held { vk: rvk, .. } = *self.role_mut(w) {
+                out.push(Out::Down(rvk));
+                *self.role_mut(w) = Role::Flushed { vk: rvk };
+            }
+        }
+        if out.is_empty() {
+            return Decision::pass();
+        }
+        out.push(Out::Down(vk));
+        Decision::inject(out)
     }
 
-    fn mark_used(&mut self) {
-        for w in [Which::Cmd, Which::Opt] {
-            if let Role::Held { vk, .. } = *self.role_mut(w) {
-                *self.role_mut(w) = Role::Held { vk, used: true };
-            }
+    fn flushed(&self) -> Vec<u16> {
+        [self.cmd, self.opt]
+            .iter()
+            .filter_map(|r| if let Role::Flushed { vk } = r { Some(*vk) } else { None })
+            .collect()
+    }
+
+    /// Lift flushed role keys (down in Windows) around `body`, masking their re-press.
+    fn wrap_flushed(&self, body: Vec<Out>) -> Vec<Out> {
+        let flushed = self.flushed();
+        if flushed.is_empty() {
+            return body;
         }
+        let mut out: Vec<Out> = flushed.iter().map(|&f| Out::Up(f)).collect();
+        out.extend(body);
+        for &f in &flushed {
+            out.extend([Out::Down(f), Out::Down(VK_MASK), Out::Up(VK_MASK)]);
+        }
+        out
     }
 
     /// Build the injection for a mapped chord sequence.
     fn emit(&self, seq: &[Chord], from_mods: u8) -> Vec<Out> {
         let mut out = Vec::new();
-        // Flushed role keys are down in Windows: lift them for the duration.
-        let flushed: Vec<u16> = [self.cmd, self.opt]
-            .iter()
-            .filter_map(|r| if let Role::Flushed { vk } = r { Some(*vk) } else { None })
-            .collect();
-        for &f in &flushed {
-            out.push(Out::Up(f));
-        }
         let have = self.passthrough_mods();
         for chord in seq {
             // Physical modifiers that were part of the trigger but not wanted in the output.
@@ -347,12 +442,7 @@ impl Machine {
                 out.push(Out::Down(v));
             }
         }
-        for &f in &flushed {
-            out.push(Out::Down(f));
-            out.push(Out::Down(VK_MASK));
-            out.push(Out::Up(VK_MASK));
-        }
-        out
+        self.wrap_flushed(out)
     }
 
     fn on_up(&mut self, vk: u16, ctx: Ctx) -> Decision {
@@ -380,16 +470,31 @@ impl Machine {
         }
 
         if vk == VK_CAPITAL {
-            if let Some((t0, fired)) = self.caps.take() {
-                if fired {
-                    return Decision::block();
+            if let Some(p) = self.caps.take() {
+                if !p.done && ctx.time.wrapping_sub(p.t0) >= self.cfg.tap_threshold_ms {
+                    // Held long enough without auto-repeat reaching us: it was a long press.
+                    return Decision { pass: false, inject: caps_tap(), action: p.toggled.then_some(Action::ToggleIme) };
                 }
-                if ctx.time.wrapping_sub(t0) >= self.cfg.tap_threshold_ms || ctx.caps_on {
-                    // Long press, or a tap while Caps Lock is on (turns it off, like macOS).
-                    return Decision::inject(caps_tap());
-                }
-                return Decision::action(Action::ToggleIme);
+                return Decision::block();
             }
+        }
+        Decision::pass()
+    }
+
+    /// Mouse buttons: Cmd+click → Ctrl+click (open in new tab, multi-select…).
+    pub fn on_mouse(&mut self, button: u8, down: bool, ctx: Ctx) -> Decision {
+        let b = button.min(2) as usize;
+        if !down {
+            if self.ctrl_click[b] {
+                self.ctrl_click[b] = false;
+                return Decision::inject(vec![Out::MouseUp(button), Out::Up(VK_LCONTROL)]);
+            }
+            return Decision::pass();
+        }
+        if ctx.active && self.cfg.cmd_click && matches!(self.cmd, Role::Held { .. }) && self.passthrough_mods() & m::CTRL == 0 {
+            self.mark_used();
+            self.ctrl_click[b] = true;
+            return Decision::inject(vec![Out::Down(VK_LCONTROL), Out::MouseDown(button)]);
         }
         Decision::pass()
     }
@@ -409,12 +514,23 @@ mod tests {
         Machine::new(Arc::new(Compiled::from_config(&EngineConfig::default()).0))
     }
     fn ctx(time: u32) -> Ctx {
-        Ctx { time, active: true, caps_on: false }
+        Ctx { time, ..Default::default() }
     }
+    fn app(time: u32, app: AppClass) -> Ctx {
+        Ctx { time, app, ..Default::default() }
+    }
+    const A: u16 = 0x41;
     const C: u16 = 0x43;
+    const E: u16 = 0x45;
+    const H: u16 = 0x48;
     const M: u16 = 0x4D;
     const Q: u16 = 0x51;
-    const E: u16 = 0x45;
+    const T: u16 = 0x54;
+    const Z: u16 = 0x5A;
+
+    fn ctrl(v: u16) -> Vec<Out> {
+        vec![Down(VK_LCONTROL), Down(v), Up(v), Up(VK_LCONTROL)]
+    }
 
     #[test]
     fn plain_typing_passes() {
@@ -429,18 +545,54 @@ mod tests {
         assert_eq!(mc.on_key(VK_LMENU, true, ctx(0)), Decision::block());
         let d = mc.on_key(C, true, ctx(10));
         assert!(!d.pass);
-        assert_eq!(d.inject, vec![Down(VK_LCONTROL), Down(C), Up(C), Up(VK_LCONTROL)]);
+        assert_eq!(d.inject, ctrl(C));
         assert_eq!(mc.on_key(C, false, ctx(20)), Decision::block());
         // Alt was never seen by Windows, so its release is swallowed too.
         assert_eq!(mc.on_key(VK_LMENU, false, ctx(30)), Decision::block());
     }
 
     #[test]
-    fn cmd_q_is_alt_f4() {
+    fn every_letter_maps_like_macos() {
+        let mut mc = machine();
+        mc.on_key(VK_LMENU, true, ctx(0));
+        assert_eq!(mc.on_key(T, true, ctx(1)).inject, ctrl(T));
+        mc.on_key(T, false, ctx(2));
+        // Cmd+Shift+T keeps Shift: Ctrl+Shift+T (reopen tab).
+        mc.on_key(VK_LSHIFT, true, ctx(3));
+        assert_eq!(mc.on_key(T, true, ctx(4)).inject, ctrl(T));
+        mc.on_key(T, false, ctx(5));
+        // Cmd+Shift+Z → Ctrl+Y (redo), Shift lifted.
+        assert_eq!(
+            mc.on_key(Z, true, ctx(6)).inject,
+            vec![Up(VK_LSHIFT), Down(VK_LCONTROL), Down(0x59), Up(0x59), Up(VK_LCONTROL), Down(VK_LSHIFT)]
+        );
+    }
+
+    #[test]
+    fn cmd_q_is_alt_f4_and_cmd_h_minimizes() {
         let mut mc = machine();
         mc.on_key(VK_RMENU, true, ctx(0));
         let d = mc.on_key(Q, true, ctx(1));
         assert_eq!(d.inject, vec![Down(VK_LMENU), Down(VK_F4), Up(VK_F4), Up(VK_LMENU)]);
+        mc.on_key(Q, false, ctx(2));
+        assert_eq!(mc.on_key(H, true, ctx(3)).action, Some(Action::Minimize));
+    }
+
+    #[test]
+    fn terminal_gets_shifted_copy_paste() {
+        let mut mc = machine();
+        mc.on_key(VK_LMENU, true, app(0, AppClass::Terminal));
+        assert_eq!(
+            mc.on_key(C, true, app(1, AppClass::Terminal)).inject,
+            vec![Down(VK_LCONTROL), Down(VK_LSHIFT), Down(C), Up(C), Up(VK_LSHIFT), Up(VK_LCONTROL)]
+        );
+    }
+
+    #[test]
+    fn explorer_cmd_backspace_deletes_file() {
+        let mut mc = machine();
+        mc.on_key(VK_LMENU, true, app(0, AppClass::Explorer));
+        assert_eq!(mc.on_key(VK_BACK, true, app(1, AppClass::Explorer)).inject, vec![Down(VK_DELETE), Up(VK_DELETE)]);
     }
 
     #[test]
@@ -462,19 +614,10 @@ mod tests {
         mc.on_key(VK_TAB, true, ctx(1));
         mc.on_key(VK_TAB, false, ctx(2));
         let d = mc.on_key(C, true, ctx(3));
-        assert_eq!(
-            d.inject,
-            vec![
-                Up(VK_LMENU),
-                Down(VK_LCONTROL),
-                Down(C),
-                Up(C),
-                Up(VK_LCONTROL),
-                Down(VK_LMENU),
-                Down(VK_MASK),
-                Up(VK_MASK)
-            ]
-        );
+        let mut want = vec![Up(VK_LMENU)];
+        want.extend(ctrl(C));
+        want.extend([Down(VK_LMENU), Down(VK_MASK), Up(VK_MASK)]);
+        assert_eq!(d.inject, want);
     }
 
     #[test]
@@ -502,7 +645,7 @@ mod tests {
         let mut mc = machine();
         mc.on_key(VK_LWIN, true, ctx(0));
         let d = mc.on_key(VK_RIGHT, true, ctx(1));
-        assert_eq!(d.inject, vec![Down(VK_LCONTROL), Down(VK_RIGHT), Up(VK_RIGHT), Up(VK_LCONTROL)]);
+        assert_eq!(d.inject, ctrl(VK_RIGHT));
         mc.on_key(VK_RIGHT, false, ctx(2));
         assert_eq!(mc.on_key(VK_LWIN, false, ctx(3)), Decision::block());
 
@@ -512,29 +655,80 @@ mod tests {
     }
 
     #[test]
-    fn win_e_still_works() {
+    fn option_letter_types_mac_symbol() {
         let mut mc = machine();
         mc.on_key(VK_LWIN, true, ctx(0));
-        let d = mc.on_key(E, true, ctx(1));
-        assert_eq!(d.inject, vec![Down(VK_LWIN), Down(E)]);
-        assert!(mc.on_key(VK_LWIN, false, ctx(2)).pass);
+        assert_eq!(mc.on_key(C, true, ctx(1)).inject, vec![Char('ç' as u16)]);
+        mc.on_key(C, false, ctx(2));
+        mc.on_key(VK_LSHIFT, true, ctx(3));
+        assert_eq!(mc.on_key(A, true, ctx(4)).inject, vec![Char('Å' as u16)]);
     }
 
     #[test]
-    fn caps_tap_toggles_ime_hold_toggles_caps() {
+    fn option_symbol_then_typing_continues() {
         let mut mc = machine();
-        assert_eq!(mc.on_key(VK_CAPITAL, true, ctx(0)), Decision::block());
-        assert_eq!(mc.on_key(VK_CAPITAL, false, ctx(100)).action, Some(Action::ToggleIme));
+        mc.on_key(VK_LWIN, true, ctx(0));
+        assert_eq!(mc.on_key(C, true, ctx(1)).inject, vec![Char('ç' as u16)]);
+        assert_eq!(mc.on_key(C, false, ctx(2)), Decision::block());
+        assert_eq!(mc.on_key(VK_LWIN, false, ctx(3)), Decision::block());
+        // VK_PACKET (IME / unicode input) and plain keys pass afterwards.
+        assert!(mc.on_key(0xE7, true, ctx(4)).pass);
+        assert!(mc.on_key(0xE7, false, ctx(5)).pass);
+        assert!(mc.on_key(0x42, true, ctx(6)).pass);
+    }
 
-        mc.on_key(VK_CAPITAL, true, ctx(1000));
+    #[test]
+    fn option_g_is_left_to_game_bar() {
+        let mut mc = machine();
+        mc.on_key(VK_LWIN, true, ctx(0));
+        assert_eq!(mc.on_key(0x47, true, ctx(1)).inject, vec![Down(VK_LWIN), Down(0x47)]);
+    }
+
+    #[test]
+    fn option_symbols_can_be_turned_off() {
+        let c = EngineConfig { option_chars: false, ..Default::default() };
+        let mut mc = Machine::new(Arc::new(Compiled::from_config(&c).0));
+        mc.on_key(VK_LWIN, true, ctx(0));
+        assert_eq!(mc.on_key(E, true, ctx(1)).inject, vec![Down(VK_LWIN), Down(E)]);
+    }
+
+    #[test]
+    fn physical_ctrl_text_keys_except_in_terminals() {
+        let mut mc = machine();
+        mc.on_key(VK_LCONTROL, true, ctx(0));
+        assert_eq!(
+            mc.on_key(A, true, ctx(1)).inject,
+            vec![Up(VK_LCONTROL), Down(VK_HOME), Up(VK_HOME), Down(VK_LCONTROL)]
+        );
+        mc.on_key(A, false, ctx(2));
+        // Ctrl+C stays Ctrl+C.
+        assert!(mc.on_key(C, true, ctx(3)).pass);
+        mc.on_key(C, false, ctx(4));
+        // Terminals keep readline's own Ctrl+A.
+        assert!(mc.on_key(A, true, app(5, AppClass::Terminal)).pass);
+        mc.on_key(A, false, ctx(6));
+        // Ctrl+Space switches the input language (macOS default).
+        assert_eq!(mc.on_key(VK_SPACE, true, ctx(7)).action, Some(Action::ToggleIme));
+    }
+
+    #[test]
+    fn caps_switches_on_press_and_hold_turns_caps_on() {
+        let mut mc = machine();
+        // Tap: language switches immediately on press, release does nothing.
+        assert_eq!(mc.on_key(VK_CAPITAL, true, ctx(0)).action, Some(Action::ToggleIme));
+        assert_eq!(mc.on_key(VK_CAPITAL, false, ctx(100)), Decision::block());
+
+        // Hold without auto-repeat: on release, revert language + Caps Lock on.
+        assert_eq!(mc.on_key(VK_CAPITAL, true, ctx(1000)).action, Some(Action::ToggleIme));
         let d = mc.on_key(VK_CAPITAL, false, ctx(1500));
         assert_eq!(d.inject, caps_tap());
-        assert_eq!(d.action, None);
+        assert_eq!(d.action, Some(Action::ToggleIme));
 
-        // Auto-repeat past the threshold fires once, release does nothing more.
+        // Hold with auto-repeat: fires once past the threshold, release does nothing more.
         mc.on_key(VK_CAPITAL, true, ctx(2000));
         assert_eq!(mc.on_key(VK_CAPITAL, true, ctx(2100)), Decision::block());
-        assert_eq!(mc.on_key(VK_CAPITAL, true, ctx(2400)).inject, caps_tap());
+        let d = mc.on_key(VK_CAPITAL, true, ctx(2400));
+        assert_eq!((d.inject, d.action), (caps_tap(), Some(Action::ToggleIme)));
         assert_eq!(mc.on_key(VK_CAPITAL, true, ctx(2450)), Decision::block());
         assert_eq!(mc.on_key(VK_CAPITAL, false, ctx(2500)), Decision::block());
     }
@@ -543,8 +737,9 @@ mod tests {
     fn caps_tap_while_caps_on_turns_it_off() {
         let mut mc = machine();
         let on = Ctx { caps_on: true, ..ctx(0) };
-        mc.on_key(VK_CAPITAL, true, on);
-        assert_eq!(mc.on_key(VK_CAPITAL, false, on).inject, caps_tap());
+        let d = mc.on_key(VK_CAPITAL, true, on);
+        assert_eq!((d.inject, d.action), (caps_tap(), None));
+        assert_eq!(mc.on_key(VK_CAPITAL, false, on), Decision::block());
     }
 
     #[test]
@@ -578,6 +773,14 @@ mod tests {
     }
 
     #[test]
+    fn apple_layout_swaps_roles() {
+        let c = EngineConfig { cmd_key: ModKey::Win, option_key: ModKey::Alt, ..Default::default() };
+        let mut mc = Machine::new(Arc::new(Compiled::from_config(&c).0));
+        mc.on_key(VK_LWIN, true, ctx(0));
+        assert_eq!(mc.on_key(C, true, ctx(1)).inject, ctrl(C));
+    }
+
+    #[test]
     fn cmd_shift_4_triggers_region_capture() {
         use macwin_screenshot::CaptureMode;
         let mut mc = Machine::new(Arc::new(Compiled::from_config(&EngineConfig::default()).0.with_capture_hotkeys(true)));
@@ -595,10 +798,21 @@ mod tests {
     }
 
     #[test]
-    fn apple_layout_swaps_roles() {
-        let c = EngineConfig { cmd_key: ModKey::Win, option_key: ModKey::Alt, ..Default::default() };
-        let mut mc = Machine::new(Arc::new(Compiled::from_config(&c).0));
-        mc.on_key(VK_LWIN, true, ctx(0));
-        assert_eq!(mc.on_key(C, true, ctx(1)).inject, vec![Down(VK_LCONTROL), Down(C), Up(C), Up(VK_LCONTROL)]);
+    fn space_in_native_snip_switches_to_window_mode() {
+        let mut mc = machine();
+        let snip = Ctx { snip: true, ..ctx(0) };
+        assert_eq!(mc.on_key(VK_SPACE, true, snip).action, Some(Action::SnipToggleWindow));
+        assert_eq!(mc.on_key(VK_SPACE, false, snip), Decision::block());
+        assert!(mc.on_key(VK_SPACE, true, ctx(1)).pass);
+    }
+
+    #[test]
+    fn cmd_click_is_ctrl_click() {
+        let mut mc = machine();
+        mc.on_key(VK_LMENU, true, ctx(0));
+        assert_eq!(mc.on_mouse(0, true, ctx(1)).inject, vec![Down(VK_LCONTROL), MouseDown(0)]);
+        assert_eq!(mc.on_mouse(0, false, ctx(2)).inject, vec![MouseUp(0), Up(VK_LCONTROL)]);
+        assert_eq!(mc.on_key(VK_LMENU, false, ctx(3)), Decision::block());
+        assert!(mc.on_mouse(0, true, ctx(4)).pass);
     }
 }

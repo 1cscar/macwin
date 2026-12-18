@@ -10,6 +10,7 @@
 pub mod capture;
 mod gdi;
 pub mod image;
+pub mod native;
 pub mod overlay;
 pub mod thumb;
 
@@ -32,6 +33,9 @@ pub enum CaptureMode {
 pub struct ScreenshotConfig {
     /// Cmd+Shift+3 / 4 hotkeys.
     pub hotkeys: bool,
+    /// Use Windows' own screenshot tools (Snipping Tool overlay, Win+PrintScreen)
+    /// instead of MacWin's built-in capture.
+    pub native: bool,
     /// "Desktop" or an absolute folder path.
     pub save_dir: String,
     /// Also copy every capture to the clipboard.
@@ -45,6 +49,7 @@ impl Default for ScreenshotConfig {
     fn default() -> Self {
         Self {
             hotkeys: true,
+            native: true,
             save_dir: "Desktop".into(),
             copy_clipboard: true,
             thumbnail: true,

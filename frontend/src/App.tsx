@@ -12,7 +12,13 @@ type EngineConfig = {
   caps_lock_switch: boolean;
   tap_threshold_ms: number;
   remap_cmd_to_ctrl: boolean;
+  cmd_ctrl_all: boolean;
   cmd_ctrl_keys: string[];
+  mac_system_keys: boolean;
+  ctrl_text_keys: boolean;
+  option_chars: boolean;
+  cmd_click: boolean;
+  terminal_apps: string[];
   remap_cmd_q_to_alt_f4: boolean;
   text_edit_keys: boolean;
   shortcuts: Shortcut[];
@@ -35,7 +41,7 @@ type RecEvent =
   | { state: "started"; path: string; width: number; height: number; hardware: boolean; warnings: string[] }
   | { state: "saved"; path: string }
   | { state: "failed"; error: string };
-type ScreenshotConfig = { hotkeys: boolean; save_dir: string; copy_clipboard: boolean; thumbnail: boolean; thumbnail_seconds: number };
+type ScreenshotConfig = { hotkeys: boolean; native: boolean; save_dir: string; copy_clipboard: boolean; thumbnail: boolean; thumbnail_seconds: number };
 type CaptureEvent =
   | { kind: "saved"; path: string }
   | { kind: "copied" }
@@ -270,7 +276,7 @@ function Overview({ config, status }: { config: Config; status: Status }) {
         <p className="hint">{status.fullscreen ? "全螢幕程式在前景，自動暫停映射。" : status.excluded ? "此程式在排除清單中，按鍵原樣通過。" : "映射作用中。"}</p>
       </Card>
       <Card title="中英切換">
-        <p className="hint">{e.caps_lock_switch ? `短按 Caps Lock 切中/英，按住超過 ${e.tap_threshold_ms}ms 為大寫鎖定。` : "Caps Lock 維持原本行為。"}</p>
+        <p className="hint">{e.caps_lock_switch ? `按一下 Caps Lock 立即切換中/英（也可用 Ctrl+Space），按住超過 ${e.tap_threshold_ms}ms 為大寫鎖定。` : "Caps Lock 維持原本行為。"}</p>
         <div className="btns">
           <button className="ghost" onClick={() => test("中")}>預覽「中」</button>
           <button className="ghost" onClick={() => test("A")}>預覽「A」</button>
@@ -318,31 +324,70 @@ function Keys({ config, setEngine }: { config: Config; setEngine: <K extends key
           <input className="text" value={e.toggle_hotkey} onChange={(ev) => setEngine("toggle_hotkey", ev.target.value)} />
         </label>
       </Card>
-      <Card title="內建映射">
-        <Toggle label="Cmd+鍵 → Ctrl+鍵" checked={e.remap_cmd_to_ctrl} onChange={(v) => setEngine("remap_cmd_to_ctrl", v)} />
-        <div className="chips">
-          {e.cmd_ctrl_keys.map((k) => (
-            <span key={k} className="chip">
-              ⌘{k.toUpperCase()}
-              <button onClick={() => setEngine("cmd_ctrl_keys", e.cmd_ctrl_keys.filter((x) => x !== k))}>×</button>
-            </span>
-          ))}
-          <input
-            className="text tiny"
-            placeholder="+ 鍵"
-            value={newKey}
-            onChange={(ev) => setNewKey(ev.target.value)}
-            onKeyDown={(ev) => {
-              const k = newKey.trim().toLowerCase();
-              if (ev.key === "Enter" && k && !e.cmd_ctrl_keys.includes(k)) {
-                setEngine("cmd_ctrl_keys", [...e.cmd_ctrl_keys, k]);
-                setNewKey("");
-              }
-            }}
-          />
-        </div>
-        <Toggle label="Cmd+Q → Alt+F4" checked={e.remap_cmd_q_to_alt_f4} onChange={(v) => setEngine("remap_cmd_q_to_alt_f4", v)} />
-        <Toggle label="文字編輯鍵" hint="Cmd+←/→ 行首行尾、Cmd+↑/↓ 文件頭尾、Option+←/→ 單字、Cmd/Option+Backspace" checked={e.text_edit_keys} onChange={(v) => setEngine("text_edit_keys", v)} />
+      <Card title="與 Mac 相同的快捷鍵">
+        <Toggle
+          label="Cmd+任何鍵 → Ctrl+鍵"
+          hint="所有字母、數字、標點都照 macOS：⌘⇧Z 重做、⌘. 取消、⌘[ / ⌘] 上一頁下一頁、⌘⌥I 開發者工具"
+          checked={e.remap_cmd_to_ctrl && e.cmd_ctrl_all}
+          onChange={(v) => {
+            setEngine("remap_cmd_to_ctrl", true);
+            setEngine("cmd_ctrl_all", v);
+          }}
+        />
+        {!e.cmd_ctrl_all && (
+          <div className="chips">
+            {e.cmd_ctrl_keys.map((k) => (
+              <span key={k} className="chip">
+                ⌘{k.toUpperCase()}
+                <button onClick={() => setEngine("cmd_ctrl_keys", e.cmd_ctrl_keys.filter((x) => x !== k))}>×</button>
+              </span>
+            ))}
+            <input
+              className="text tiny"
+              placeholder="+ 鍵"
+              value={newKey}
+              onChange={(ev) => setNewKey(ev.target.value)}
+              onKeyDown={(ev) => {
+                const k = newKey.trim().toLowerCase();
+                if (ev.key === "Enter" && k && !e.cmd_ctrl_keys.includes(k)) {
+                  setEngine("cmd_ctrl_keys", [...e.cmd_ctrl_keys, k]);
+                  setNewKey("");
+                }
+              }}
+            />
+          </div>
+        )}
+        <Toggle label="Cmd+Q → 關閉程式（Alt+F4）" checked={e.remap_cmd_q_to_alt_f4} onChange={(v) => setEngine("remap_cmd_q_to_alt_f4", v)} />
+        <Toggle label="文字編輯鍵" hint="Cmd+←/→ 行首行尾、Cmd+↑/↓ 文件頭尾、Option+←/→/↑/↓ 單字與段落、Cmd/Option+Backspace/Delete" checked={e.text_edit_keys} onChange={(v) => setEngine("text_edit_keys", v)} />
+        <Toggle
+          label="macOS 系統快捷鍵"
+          hint="Cmd+Space 搜尋、Cmd+H/M 最小化、Cmd+Option+Esc 強制結束、Ctrl+Cmd+Q 鎖定、Ctrl+Cmd+F 全螢幕、Ctrl+←/→ 切換桌面、Ctrl+↑ 工作檢視、Ctrl+Space 切輸入法"
+          checked={e.mac_system_keys}
+          onChange={(v) => setEngine("mac_system_keys", v)}
+        />
+        <Toggle
+          label="Ctrl 文字鍵（Emacs 風格）"
+          hint="Ctrl+A/E 行首行尾、Ctrl+F/B/N/P 移動游標、Ctrl+D/H 刪字、Ctrl+K 刪到行尾；終端機維持原本行為"
+          checked={e.ctrl_text_keys}
+          onChange={(v) => setEngine("ctrl_text_keys", v)}
+        />
+        <Toggle
+          label="Option+字母輸入特殊符號"
+          hint="與 Mac 鍵盤相同：⌥A=å、⌥C=ç、⌥G=©、⌥2=™、⌥-=–…（關閉後 Win+字母恢復 Windows 功能）"
+          checked={e.option_chars}
+          onChange={(v) => setEngine("option_chars", v)}
+        />
+        <Toggle label="Cmd+點擊 → Ctrl+點擊" hint="在新分頁開啟連結、複選檔案" checked={e.cmd_click} onChange={(v) => setEngine("cmd_click", v)} />
+      </Card>
+      <Card title="依程式調整">
+        <p className="hint">終端機：Cmd+C/V/T/W/N/F/A 自動改成 Ctrl+Shift 版本、Cmd+K 清除畫面。檔案總管：Cmd+Backspace 刪除檔案、Cmd+↑ 上一層、Cmd+↓ 開啟、Cmd+I 內容。</p>
+        <label className="row">
+          <div>
+            <div className="row-label">終端機程式</div>
+            <div className="hint">以逗號分隔，支援 * 萬用字元</div>
+          </div>
+          <input className="text" style={{ width: 320 }} value={e.terminal_apps.join(", ")} onChange={(ev) => setEngine("terminal_apps", ev.target.value.split(",").map((x) => x.trim()).filter(Boolean))} />
+        </label>
       </Card>
       <Card title="自訂映射">
         <p className="hint">from 須含 cmd 或 option，例：cmd+t → ctrl+t；to 可用逗號串連：shift+end, backspace</p>
@@ -379,7 +424,7 @@ function Ime({ config, edit, setEngine }: { config: Config; edit: (fn: (c: Confi
   return (
     <section className="stack">
       <Card title="Caps Lock">
-        <Toggle label="短按切中英、長按大寫鎖定" hint="大寫鎖定開著時短按會先把它關掉（同 macOS）" checked={e.caps_lock_switch} onChange={(v) => setEngine("caps_lock_switch", v)} />
+        <Toggle label="按下立即切換中英、長按大寫鎖定" hint="按下的瞬間就切換，不用等放開；按住超過判定時間會改回原語言並開啟大寫鎖定。大寫鎖定開著時按一下只會關掉它（同 macOS）" checked={e.caps_lock_switch} onChange={(v) => setEngine("caps_lock_switch", v)} />
         <label className="row">
           <div>
             <div className="row-label">長按判定：{e.tap_threshold_ms} ms</div>
@@ -474,8 +519,14 @@ function Screenshot({ config, edit }: { config: Config; edit: (fn: (c: Config) =
       </Card>
       <Card title="快捷鍵">
         <Toggle label="啟用 Cmd+Shift+3 / 4" hint="再加 Ctrl（⌃⌘⇧3/4）只複製到剪貼簿、不存檔" checked={sc.hotkeys} onChange={(v) => set("hotkeys", v)} />
+        <Toggle
+          label="使用 Windows 原生截圖"
+          hint="⌘⇧3＝Win+PrtScn（存到「圖片\螢幕擷取畫面」）；⌘⇧4＝剪取工具矩形模式，按空白鍵切成視窗模式後點一下擷取該視窗。關閉則使用 MacWin 內建截圖（右下角縮圖＋標註）。"
+          checked={sc.native}
+          onChange={(v) => set("native", v)}
+        />
       </Card>
-      <Card title="儲存">
+      {!sc.native && <Card title="儲存（內建截圖）">
         <label className="row">
           <div>
             <div className="row-label">存檔位置</div>
@@ -489,7 +540,7 @@ function Screenshot({ config, edit }: { config: Config; edit: (fn: (c: Config) =
           <div className="row-label">縮圖停留：{sc.thumbnail_seconds} 秒</div>
           <input type="range" min={2} max={15} value={sc.thumbnail_seconds} onChange={(e) => set("thumbnail_seconds", Number(e.target.value))} />
         </label>
-      </Card>
+      </Card>}
     </section>
   );
 }

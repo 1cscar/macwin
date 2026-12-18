@@ -1,6 +1,7 @@
 //! Configuration model, persisted as TOML at `%APPDATA%\MacWin\config.toml`.
 
-use crate::keys::{m, Chord, VK_BACK, VK_DOWN, VK_END, VK_F4, VK_HOME, VK_LEFT, VK_RIGHT, VK_UP};
+use crate::keys::*;
+use crate::machine::Action;
 use macwin_ime::ImeConfig;
 use macwin_osd::OsdConfig;
 use macwin_recorder::RecordingConfig;
@@ -45,13 +46,28 @@ pub struct EngineConfig {
     pub caps_lock_switch: bool,
     /// Caps Lock tap/hold threshold in milliseconds.
     pub tap_threshold_ms: u32,
-    /// Cmd+<key> → Ctrl+<key> for every key in `cmd_ctrl_keys`.
+    /// Cmd+<key> → Ctrl+<key>.
     pub remap_cmd_to_ctrl: bool,
+    /// Every letter, digit and punctuation key (macOS behaviour). When false,
+    /// only the keys in `cmd_ctrl_keys`.
+    pub cmd_ctrl_all: bool,
     pub cmd_ctrl_keys: Vec<String>,
     /// Cmd+Q → Alt+F4.
     pub remap_cmd_q_to_alt_f4: bool,
-    /// Cmd+←/→/↑/↓, Option+←/→, Cmd/Option+Backspace.
+    /// Cmd+←/→/↑/↓, Option+←/→/↑/↓, Cmd/Option+Backspace/Delete.
     pub text_edit_keys: bool,
+    /// macOS system shortcuts: Cmd+Space search, Cmd+H/M minimize, Cmd+Option+Esc,
+    /// Cmd+Ctrl+Q lock, Cmd+Ctrl+F full screen, Ctrl+←/→ desktops…
+    pub mac_system_keys: bool,
+    /// Physical Ctrl text keys like macOS: Ctrl+A/E line start/end, Ctrl+F/B/N/P,
+    /// Ctrl+D/H/K (not in terminals, which have their own).
+    pub ctrl_text_keys: bool,
+    /// Option+letter types the Mac special characters (å ∫ ç ∂ …).
+    pub option_chars: bool,
+    /// Cmd+click → Ctrl+click.
+    pub cmd_click: bool,
+    /// Terminals get terminal shortcuts (Cmd+C → Ctrl+Shift+C …).
+    pub terminal_apps: Vec<String>,
     /// Extra user mappings; these win over the built-ins.
     pub shortcuts: Vec<Shortcut>,
     /// Process names or window titles (`*` / `?` wildcards, case-insensitive)
@@ -71,9 +87,31 @@ impl Default for EngineConfig {
             caps_lock_switch: true,
             tap_threshold_ms: 300,
             remap_cmd_to_ctrl: true,
+            cmd_ctrl_all: true,
             cmd_ctrl_keys: ["c", "v", "x", "z", "a", "s", "f", "w"].map(String::from).to_vec(),
             remap_cmd_q_to_alt_f4: true,
             text_edit_keys: true,
+            mac_system_keys: true,
+            ctrl_text_keys: true,
+            option_chars: true,
+            cmd_click: true,
+            terminal_apps: [
+                "WindowsTerminal.exe",
+                "cmd.exe",
+                "powershell.exe",
+                "pwsh.exe",
+                "conhost.exe",
+                "OpenConsole.exe",
+                "wezterm-gui.exe",
+                "alacritty.exe",
+                "mintty.exe",
+                "Tabby.exe",
+                "Hyper.exe",
+                "kitty.exe",
+                "putty.exe",
+            ]
+            .map(String::from)
+            .to_vec(),
             shortcuts: Vec::new(),
             exclusions: [
                 "mstsc.exe",
@@ -167,6 +205,44 @@ impl Config {
     }
 }
 
+/// Kind of foreground app, for per-app shortcut tables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AppClass {
+    Default,
+    Terminal,
+    /// File Explorer (Finder-style keys).
+    Explorer,
+}
+
+impl AppClass {
+    pub fn of(exe: &str, terminal_apps: &[String]) -> AppClass {
+        if exe.eq_ignore_ascii_case("explorer.exe") {
+            AppClass::Explorer
+        } else if terminal_apps.iter().any(|p| glob_match(p, exe)) {
+            AppClass::Terminal
+        } else {
+            AppClass::Default
+        }
+    }
+}
+
+/// US "ABC" layout Option layer: (vk, shift) → character.
+const OPTION_LAYER: &[(u16, char, char)] = &[
+    (0x41, 'å', 'Å'), (0x42, '∫', 'ı'), (0x43, 'ç', 'Ç'), (0x44, '∂', 'Î'), (0x45, '´', '´'),
+    // G is left out: Windows' Xbox Game Bar catches Win+G even when a hook blocks it.
+    (0x46, 'ƒ', 'Ï'), (0x48, '˙', 'Ó'), (0x49, 'ˆ', 'ˆ'), (0x4A, '∆', 'Ô'),
+    (0x4B, '˚', '\u{F8FF}'), (0x4C, '¬', 'Ò'), (0x4D, 'µ', 'Â'), (0x4E, '˜', '˜'), (0x4F, 'ø', 'Ø'),
+    (0x50, 'π', '∏'), (0x51, 'œ', 'Œ'), (0x52, '®', '‰'), (0x53, 'ß', 'Í'), (0x54, '†', 'ˇ'),
+    (0x55, '¨', '¨'), (0x56, '√', '◊'), (0x57, '∑', '„'), (0x58, '≈', '˛'), (0x59, '¥', 'Á'),
+    (0x5A, 'Ω', '¸'),
+    (0x31, '¡', '⁄'), (0x32, '™', '€'), (0x33, '£', '‹'), (0x34, '¢', '›'), (0x35, '∞', 'ﬁ'),
+    (0x36, '§', 'ﬂ'), (0x37, '¶', '‡'), (0x38, '•', '°'), (0x39, 'ª', '·'), (0x30, 'º', '‚'),
+    (0xBD, '–', '—'), (0xBB, '≠', '±'), (0xDB, '“', '”'), (0xDD, '‘', '’'), (0xDC, '«', '»'),
+    (0xBA, '…', 'Ú'), (0xDE, 'æ', 'Æ'), (0xBC, '≤', '¯'), (0xBE, '≥', '˘'), (0xBF, '÷', '¿'),
+    (0xC0, '`', '`'),
+];
+
 /// Engine settings pre-processed for the hook (no string work on the hot path).
 #[derive(Debug, Clone)]
 pub struct Compiled {
@@ -177,40 +253,130 @@ pub struct Compiled {
     pub hotkey: Option<Chord>,
     /// (from mods incl. CMD/OPT/SHIFT/CTRL, vk) → output chord sequence.
     pub map: HashMap<Chord, Vec<Chord>>,
-    /// Exact chords that trigger an engine action instead of keys.
-    pub actions: HashMap<Chord, crate::machine::Action>,
+    /// Per-app overrides of `map`.
+    pub app_map: HashMap<(AppClass, Chord), Vec<Chord>>,
+    /// Exact Cmd/Option chords that trigger an engine action instead of keys.
+    pub actions: HashMap<Chord, Action>,
+    /// Physical Ctrl: system keys (everywhere) and text keys (not in terminals).
+    pub ctrl_sys: HashMap<Chord, Vec<Chord>>,
+    pub ctrl_text: HashMap<Chord, Vec<Chord>>,
+    pub ctrl_actions: HashMap<Chord, Action>,
+    /// Option+key → character (UTF-16).
+    pub opt_chars: HashMap<(u16, bool), u16>,
+    pub cmd_click: bool,
+}
+
+fn k(mods: u8, vk: u16) -> Chord {
+    Chord::new(mods, vk)
 }
 
 impl Compiled {
     /// Build the lookup tables. Bad entries are skipped and reported.
     pub fn from_config(c: &EngineConfig) -> (Compiled, Vec<String>) {
         let mut warn = Vec::new();
-        let mut map = HashMap::new();
-        let mut put = |from: Chord, to: &[Chord]| {
-            map.insert(from, to.to_vec());
-        };
+        let mut map: HashMap<Chord, Vec<Chord>> = HashMap::new();
+        let mut app_map = HashMap::new();
+        let mut actions = HashMap::new();
+        let mut ctrl_sys = HashMap::new();
+        let mut ctrl_text = HashMap::new();
+        let mut ctrl_actions = HashMap::new();
+        let (cmd, opt, ctrl, shift, alt, win) = (m::CMD, m::OPT, m::CTRL, m::SHIFT, m::ALT, m::WIN);
+
         if c.remap_cmd_to_ctrl {
-            for k in &c.cmd_ctrl_keys {
-                match crate::keys::vk_from_name(k) {
-                    Some(vk) => put(Chord::new(m::CMD, vk), &[Chord::new(m::CTRL, vk)]),
-                    None => warn.push(format!("cmd_ctrl_keys：未知按鍵 {k:?}")),
+            if c.cmd_ctrl_all {
+                let keys = (0x41..=0x5A).chain(0x30..=0x39).chain([0xBA, 0xBB, 0xBC, 0xBD, 0xBF, 0xDC, 0xDE, VK_RETURN]);
+                for vk in keys {
+                    map.insert(k(cmd, vk), vec![k(ctrl, vk)]);
+                }
+                // macOS meanings that differ from "just Ctrl".
+                map.insert(k(cmd | shift, 0x5A), vec![k(ctrl, 0x59)]); // ⌘⇧Z redo → Ctrl+Y
+                map.insert(k(cmd, 0xBE), vec![k(0, VK_ESCAPE)]); // ⌘. cancel
+                map.insert(k(cmd, 0xDB), vec![k(alt, VK_LEFT)]); // ⌘[ back
+                map.insert(k(cmd, 0xDD), vec![k(alt, VK_RIGHT)]); // ⌘] forward
+                map.insert(k(cmd | opt, 0x49), vec![k(ctrl | shift, 0x49)]); // ⌘⌥I dev tools
+                map.insert(k(cmd | opt, 0x4A), vec![k(ctrl | shift, 0x4A)]); // ⌘⌥J console
+                map.insert(k(cmd | opt, 0x56), vec![k(ctrl, 0x56)]); // ⌘⌥V
+            } else {
+                for name in &c.cmd_ctrl_keys {
+                    match vk_from_name(name) {
+                        Some(vk) => {
+                            map.insert(k(cmd, vk), vec![k(ctrl, vk)]);
+                        }
+                        None => warn.push(format!("cmd_ctrl_keys：未知按鍵 {name:?}")),
+                    }
                 }
             }
         }
         if c.remap_cmd_q_to_alt_f4 {
-            put(Chord::new(m::CMD, 0x51), &[Chord::new(m::ALT, VK_F4)]);
+            map.insert(k(cmd, 0x51), vec![k(alt, VK_F4)]);
         }
         if c.text_edit_keys {
-            put(Chord::new(m::CMD, VK_LEFT), &[Chord::new(0, VK_HOME)]);
-            put(Chord::new(m::CMD, VK_RIGHT), &[Chord::new(0, VK_END)]);
-            put(Chord::new(m::CMD, VK_UP), &[Chord::new(m::CTRL, VK_HOME)]);
-            put(Chord::new(m::CMD, VK_DOWN), &[Chord::new(m::CTRL, VK_END)]);
-            put(Chord::new(m::OPT, VK_LEFT), &[Chord::new(m::CTRL, VK_LEFT)]);
-            put(Chord::new(m::OPT, VK_RIGHT), &[Chord::new(m::CTRL, VK_RIGHT)]);
-            put(Chord::new(m::OPT, VK_BACK), &[Chord::new(m::CTRL, VK_BACK)]);
-            // Cmd+Backspace: select to line start, then delete.
-            put(Chord::new(m::CMD, VK_BACK), &[Chord::new(m::SHIFT, VK_HOME), Chord::new(0, VK_BACK)]);
+            map.insert(k(cmd, VK_LEFT), vec![k(0, VK_HOME)]);
+            map.insert(k(cmd, VK_RIGHT), vec![k(0, VK_END)]);
+            map.insert(k(cmd, VK_UP), vec![k(ctrl, VK_HOME)]);
+            map.insert(k(cmd, VK_DOWN), vec![k(ctrl, VK_END)]);
+            map.insert(k(opt, VK_LEFT), vec![k(ctrl, VK_LEFT)]);
+            map.insert(k(opt, VK_RIGHT), vec![k(ctrl, VK_RIGHT)]);
+            map.insert(k(opt, VK_UP), vec![k(ctrl, VK_UP)]);
+            map.insert(k(opt, VK_DOWN), vec![k(ctrl, VK_DOWN)]);
+            map.insert(k(opt, VK_BACK), vec![k(ctrl, VK_BACK)]);
+            map.insert(k(opt, VK_DELETE), vec![k(ctrl, VK_DELETE)]);
+            // Cmd+Backspace / Cmd+Delete: delete to line start / end.
+            map.insert(k(cmd, VK_BACK), vec![k(shift, VK_HOME), k(0, VK_BACK)]);
+            map.insert(k(cmd, VK_DELETE), vec![k(shift, VK_END), k(0, VK_DELETE)]);
         }
+        if c.mac_system_keys {
+            map.insert(k(cmd, VK_SPACE), vec![k(win, 0x53)]); // Spotlight → Windows search
+            map.insert(k(cmd | opt, VK_ESCAPE), vec![k(ctrl | shift, VK_ESCAPE)]); // Force Quit → Task Manager
+            map.insert(k(cmd | ctrl, 0x46), vec![k(0, VK_F1 + 10)]); // ⌃⌘F full screen → F11
+            map.insert(k(cmd | ctrl, VK_SPACE), vec![k(win, 0xBE)]); // emoji picker
+            map.insert(k(cmd | opt, 0x44), vec![k(win, 0x44)]); // ⌥⌘D → show desktop
+            actions.insert(k(cmd, 0x48), Action::Minimize); // ⌘H hide
+            actions.insert(k(cmd, 0x4D), Action::Minimize); // ⌘M minimize
+            actions.insert(k(cmd | ctrl, 0x51), Action::LockScreen); // ⌃⌘Q
+            ctrl_sys.insert(k(ctrl, VK_LEFT), vec![k(ctrl | win, VK_LEFT)]); // Spaces
+            ctrl_sys.insert(k(ctrl, VK_RIGHT), vec![k(ctrl | win, VK_RIGHT)]);
+            ctrl_sys.insert(k(ctrl, VK_UP), vec![k(win, VK_TAB)]); // Mission Control
+            ctrl_actions.insert(k(ctrl, VK_SPACE), Action::ToggleIme); // input source
+        }
+        if c.ctrl_text_keys {
+            for (vk, out) in [
+                (0x41, vec![k(0, VK_HOME)]),
+                (0x45, vec![k(0, VK_END)]),
+                (0x46, vec![k(0, VK_RIGHT)]),
+                (0x42, vec![k(0, VK_LEFT)]),
+                (0x4E, vec![k(0, VK_DOWN)]),
+                (0x50, vec![k(0, VK_UP)]),
+                (0x44, vec![k(0, VK_DELETE)]),
+                (0x48, vec![k(0, VK_BACK)]),
+                (0x4B, vec![k(shift, VK_END), k(0, VK_DELETE)]),
+            ] {
+                ctrl_text.insert(k(ctrl, vk), out);
+            }
+        }
+
+        // Terminals: copy/paste & co. live on Ctrl+Shift.
+        for vk in [0x43, 0x56, 0x54, 0x57, 0x4E, 0x46, 0x41] {
+            app_map.insert((AppClass::Terminal, k(cmd, vk)), vec![k(ctrl | shift, vk)]);
+        }
+        app_map.insert((AppClass::Terminal, k(cmd, 0x4B)), vec![k(ctrl, 0x4C)]); // ⌘K clear
+        app_map.insert((AppClass::Terminal, k(cmd, VK_BACK)), vec![k(ctrl, 0x55)]); // kill line
+        // File Explorer like Finder.
+        app_map.insert((AppClass::Explorer, k(cmd, VK_BACK)), vec![k(0, VK_DELETE)]);
+        app_map.insert((AppClass::Explorer, k(cmd, VK_UP)), vec![k(alt, VK_UP)]);
+        app_map.insert((AppClass::Explorer, k(cmd, VK_DOWN)), vec![k(0, VK_RETURN)]);
+        app_map.insert((AppClass::Explorer, k(cmd, 0x49)), vec![k(alt, VK_RETURN)]); // Get Info
+
+        let mut opt_chars = HashMap::new();
+        if c.option_chars {
+            for &(vk, lo, hi) in OPTION_LAYER {
+                opt_chars.insert((vk, false), lo as u32 as u16);
+                if hi as u32 <= 0xFFFF {
+                    opt_chars.insert((vk, true), hi as u32 as u16);
+                }
+            }
+        }
+
         for s in &c.shortcuts {
             // `to` may be a comma-separated sequence: "shift+home, backspace".
             let to: Result<Vec<Chord>, String> = s.to.split(',').map(Chord::parse).collect();
@@ -221,7 +387,12 @@ impl Compiled {
                     } else if t.iter().any(|c| c.mods & (m::CMD | m::OPT) != 0) {
                         warn.push(format!("shortcuts：輸出 {:?} 不能含 cmd/option", s.to));
                     } else {
-                        put(f, &t);
+                        // User mappings win everywhere.
+                        for app in [AppClass::Terminal, AppClass::Explorer] {
+                            app_map.remove(&(app, f));
+                        }
+                        actions.remove(&f);
+                        map.insert(f, t);
                     }
                 }
                 (Err(e), _) | (_, Err(e)) => warn.push(format!("shortcuts：{e}")),
@@ -242,24 +413,26 @@ impl Compiled {
                 tap_threshold_ms: c.tap_threshold_ms.clamp(80, 2000),
                 hotkey,
                 map,
-                actions: HashMap::new(),
+                app_map,
+                actions,
+                ctrl_sys,
+                ctrl_text,
+                ctrl_actions,
+                opt_chars,
+                cmd_click: c.cmd_click,
             },
             warn,
         )
     }
-}
 
-impl Compiled {
-    /// Cmd+Shift+3/4 (and +Ctrl for clipboard-only), like macOS.
+    /// Cmd+Shift+3/4 (and +Ctrl for clipboard-only), Cmd+Shift+5, like macOS.
     pub fn with_capture_hotkeys(mut self, on: bool) -> Self {
-        use crate::machine::Action::Capture;
-        self.actions.clear();
         if on {
             for (vk, mode) in [(0x33, CaptureMode::Fullscreen), (0x34, CaptureMode::Region)] {
-                self.actions.insert(Chord::new(m::CMD | m::SHIFT, vk), Capture(mode, false));
-                self.actions.insert(Chord::new(m::CMD | m::SHIFT | m::CTRL, vk), Capture(mode, true));
+                self.actions.insert(k(m::CMD | m::SHIFT, vk), Action::Capture(mode, false));
+                self.actions.insert(k(m::CMD | m::SHIFT | m::CTRL, vk), Action::Capture(mode, true));
             }
-            self.actions.insert(Chord::new(m::CMD | m::SHIFT, 0x35), crate::machine::Action::CaptureBar);
+            self.actions.insert(k(m::CMD | m::SHIFT, 0x35), Action::CaptureBar);
         }
         self
     }
@@ -342,5 +515,8 @@ mod tests {
         let (comp, warn) = Compiled::from_config(&c);
         assert_eq!(warn.len(), 2);
         assert_eq!(comp.map[&Chord::new(m::CMD, 0x4B)], vec![Chord::new(m::CTRL, 0x4B)]);
+        assert_eq!(AppClass::of("WindowsTerminal.exe", &c.terminal_apps), AppClass::Terminal);
+        assert_eq!(AppClass::of("Explorer.EXE", &c.terminal_apps), AppClass::Explorer);
+        assert_eq!(AppClass::of("chrome.exe", &c.terminal_apps), AppClass::Default);
     }
 }
