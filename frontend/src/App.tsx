@@ -521,12 +521,12 @@ function Screenshot({ config, edit }: { config: Config; edit: (fn: (c: Config) =
         <Toggle label="啟用 Cmd+Shift+3 / 4" hint="再加 Ctrl（⌃⌘⇧3/4）只複製到剪貼簿、不存檔" checked={sc.hotkeys} onChange={(v) => set("hotkeys", v)} />
         <Toggle
           label="使用 Windows 原生截圖"
-          hint="⌘⇧3＝Win+PrtScn（存到「圖片\螢幕擷取畫面」）；⌘⇧4＝剪取工具矩形模式，按空白鍵切成視窗模式後點一下擷取該視窗。關閉則使用 MacWin 內建截圖（右下角縮圖＋標註）。"
+          hint="⌘⇧3＝Win+PrtScn；⌘⇧4＝剪取工具矩形模式，按空白鍵切成視窗模式後點一下擷取該視窗。截好的圖會像 Mac 一樣放到桌面（下方可改資料夾）。關閉則使用 MacWin 內建截圖（右下角縮圖＋標註）。"
           checked={sc.native}
           onChange={(v) => set("native", v)}
         />
       </Card>
-      {!sc.native && <Card title="儲存（內建截圖）">
+      <Card title="儲存">
         <label className="row">
           <div>
             <div className="row-label">存檔位置</div>
@@ -535,12 +535,16 @@ function Screenshot({ config, edit }: { config: Config; edit: (fn: (c: Config) =
           <input className="text" value={sc.save_dir} onChange={(e) => set("save_dir", e.target.value)} />
         </label>
         <Toggle label="同時複製到剪貼簿" checked={sc.copy_clipboard} onChange={(v) => set("copy_clipboard", v)} />
-        <Toggle label="右下角顯示縮圖" hint="點縮圖開啟標註；不理它會自動存檔；按右鍵立即存檔" checked={sc.thumbnail} onChange={(v) => set("thumbnail", v)} />
-        <label className="row">
-          <div className="row-label">縮圖停留：{sc.thumbnail_seconds} 秒</div>
-          <input type="range" min={2} max={15} value={sc.thumbnail_seconds} onChange={(e) => set("thumbnail_seconds", Number(e.target.value))} />
-        </label>
-      </Card>}
+        {!sc.native && (
+          <Toggle label="右下角顯示縮圖" hint="點縮圖開啟標註；不理它會自動存檔；按右鍵立即存檔" checked={sc.thumbnail} onChange={(v) => set("thumbnail", v)} />
+        )}
+        {!sc.native && (
+          <label className="row">
+            <div className="row-label">縮圖停留：{sc.thumbnail_seconds} 秒</div>
+            <input type="range" min={2} max={15} value={sc.thumbnail_seconds} onChange={(e) => set("thumbnail_seconds", Number(e.target.value))} />
+          </label>
+        )}
+      </Card>
     </section>
   );
 }

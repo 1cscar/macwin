@@ -193,7 +193,7 @@ fn desktop_dir() -> PathBuf {
 }
 
 /// `截圖 2026-12-19 15.04.05.png`, with ` (2)` etc. when taken.
-fn next_path(dir: &Path) -> PathBuf {
+pub(crate) fn next_path(dir: &Path) -> PathBuf {
     let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
     let base = format!(
         "截圖 {:04}-{:02}-{:02} {:02}.{:02}.{:02}",

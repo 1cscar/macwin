@@ -47,7 +47,7 @@ duration_ms = 700            # 停留時間（毫秒）
 
 [screenshot]
 hotkeys = true               # Cmd+Shift+3 全螢幕、Cmd+Shift+4 框選（再按空白鍵選視窗）；加 Ctrl 只複製到剪貼簿
-native = true                # 使用 Windows 原生截圖（剪取工具、Win+PrtScn）；false 改用 MacWin 內建截圖
+native = true                # 使用 Windows 原生截圖（剪取工具、Win+PrtScn），截好的圖一樣放到 save_dir；false 改用 MacWin 內建截圖
 save_dir = "Desktop"         # Desktop 或指定資料夾的完整路徑
 copy_clipboard = true        # 同時複製到剪貼簿
 thumbnail = true             # 右下角縮圖：點一下標註，不理它自動存檔

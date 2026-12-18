@@ -5,9 +5,10 @@ use std::path::Path;
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
 use windows::Win32::Graphics::Gdi::{BITMAPINFOHEADER, BI_RGB};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
 };
-use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
 use windows::core::w;
 
 const CF_DIB: u32 = 8;
@@ -189,6 +190,75 @@ unsafe fn put(format: u32, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// The image on the clipboard as PNG bytes ("PNG" format if present, else CF_DIB).
+pub fn clipboard_png() -> Option<Vec<u8>> {
+    unsafe {
+        let mut opened = false;
+        for _ in 0..10 {
+            if OpenClipboard(None).is_ok() {
+                opened = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        if !opened {
+            return None;
+        }
+        let read = |fmt: u32| -> Option<Vec<u8>> {
+            if IsClipboardFormatAvailable(fmt).is_err() {
+                return None;
+            }
+            let h = GetClipboardData(fmt).ok()?;
+            let g = HGLOBAL(h.0);
+            let p = GlobalLock(g) as *const u8;
+            if p.is_null() {
+                return None;
+            }
+            let v = std::slice::from_raw_parts(p, GlobalSize(g)).to_vec();
+            let _ = GlobalUnlock(g);
+            Some(v)
+        };
+        let png_fmt = RegisterClipboardFormatW(w!("PNG"));
+        let out = (png_fmt != 0).then(|| read(png_fmt)).flatten().or_else(|| {
+            let dib = read(CF_DIB)?;
+            Image::from_dib(&dib)?.to_png().ok()
+        });
+        let _ = CloseClipboard();
+        out
+    }
+}
+
+impl Image {
+    /// Parse a CF_DIB block (32/24-bit, BI_RGB or BI_BITFIELDS).
+    pub fn from_dib(dib: &[u8]) -> Option<Image> {
+        let u32_at = |o: usize| dib.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+        let header = u32_at(0)? as usize;
+        let w = u32_at(4)? as i32;
+        let h = u32_at(8)? as i32;
+        let bits = u16::from_le_bytes(dib.get(14..16)?.try_into().ok()?);
+        let compression = u32_at(16)?;
+        if w <= 0 || h == 0 || !(bits == 32 || bits == 24) {
+            return None;
+        }
+        // BI_BITFIELDS with a plain BITMAPINFOHEADER: three masks follow it.
+        let masks = if compression == 3 && header == 40 { 12 } else { 0 };
+        let start = header + masks;
+        let (w, rows) = (w as usize, h.unsigned_abs() as usize);
+        let stride = (w * bits as usize / 8).div_ceil(4) * 4;
+        let mut img = Image::new(w as u32, rows as u32);
+        for y in 0..rows {
+            let src_row = if h > 0 { rows - 1 - y } else { y };
+            let row = dib.get(start + src_row * stride..start + src_row * stride + stride)?;
+            for x in 0..w {
+                let px = &row[x * bits as usize / 8..];
+                let d = (y * w + x) * 4;
+                img.bgra[d..d + 4].copy_from_slice(&[px[0], px[1], px[2], 255]);
+            }
+        }
+        Some(img)
+    }
+}
+
 pub fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -212,6 +282,20 @@ mod tests {
         let back = Image::from_png(&c.to_png().unwrap()).unwrap();
         assert_eq!(back.bgra, c.bgra);
         assert!(img.crop(Rect { x: 9, y: 9, w: 2, h: 2 }).is_none());
+    }
+
+    #[test]
+    fn dib_roundtrip_bottom_up() {
+        // 2×2, 32-bit, bottom-up: first row in memory is the bottom row.
+        let mut dib = vec![0u8; 40];
+        dib[0..4].copy_from_slice(&40u32.to_le_bytes());
+        dib[4..8].copy_from_slice(&2i32.to_le_bytes());
+        dib[8..12].copy_from_slice(&2i32.to_le_bytes());
+        dib[14..16].copy_from_slice(&32u16.to_le_bytes());
+        dib.extend([1, 1, 1, 0, 2, 2, 2, 0, 3, 3, 3, 0, 4, 4, 4, 0]);
+        let img = Image::from_dib(&dib).unwrap();
+        assert_eq!(&img.bgra[0..4], &[3, 3, 3, 255]); // top-left = last row in memory
+        assert_eq!(&img.bgra[12..16], &[2, 2, 2, 255]);
     }
 
     #[test]

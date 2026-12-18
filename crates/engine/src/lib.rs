@@ -328,7 +328,10 @@ fn hook_main(ready: mpsc::Sender<Result<(), String>>) {
             return;
         }
         // Mouse hook for Cmd+click; it returns immediately unless Command is held.
-        let _ = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), hinst, 0);
+        let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), hinst, 0);
+        if debug_keys() {
+            eprintln!("hook installed (keyboard ok, mouse {})", if mouse.is_ok() { "ok" } else { "failed" });
+        }
         let _ = ready.send(Ok(()));
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -341,6 +344,9 @@ fn hook_main(ready: mpsc::Sender<Result<(), String>>) {
 unsafe extern "system" fn ll_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let kb = &*(lp.0 as *const KBDLLHOOKSTRUCT);
+        if debug_keys() {
+            eprintln!("raw vk={:#04x} flags={:#x} extra={:#x}", kb.vkCode, kb.flags.0, kb.dwExtraInfo);
+        }
         let injected = kb.dwExtraInfo == INJECT_TAG || (kb.flags.0 & LLKHF_INJECTED.0 != 0 && !test_injected());
         let down = matches!(wp.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
         let is_caps = kb.vkCode == keys::VK_CAPITAL as u32;
@@ -350,15 +356,26 @@ unsafe extern "system" fn ll_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT 
         if let (false, Some(sh)) = (injected, SHARED.get()) {
             let enabled = sh.enabled.load(Ordering::Acquire);
             let ctx = hook_ctx(sh, kb.time, enabled);
-            let d = match sh.machine.lock() {
-                Ok(mut m) => m.on_key(kb.vkCode as u16, down, ctx),
+            let (d, held) = match sh.machine.lock() {
+                Ok(mut m) => {
+                    let d = m.on_key(kb.vkCode as u16, down, ctx);
+                    let held = if d.inject.is_empty() { Vec::new() } else { m.held_roles() };
+                    (d, held)
+                }
                 Err(_) => return CallNextHookEx(HHOOK::default(), code, wp, lp),
             };
             if debug_keys() {
                 eprintln!("key vk={:#04x} down={down} inj={} flags={:#x} → pass={} inject={:?} action={:?}", kb.vkCode, kb.flags.0 & LLKHF_INJECTED.0 != 0, kb.flags.0, d.pass, d.inject, d.action);
             }
             if !d.inject.is_empty() {
-                send(&d.inject);
+                // Lift held Cmd/Option in Windows' key state first (masked, so no
+                // menu bar / Start menu), then the mapped keys.
+                let mut out: Vec<Out> = held
+                    .iter()
+                    .flat_map(|&vk| [Out::Down(keys::VK_MASK), Out::Up(keys::VK_MASK), Out::Up(vk)])
+                    .collect();
+                out.extend_from_slice(&d.inject);
+                send(&out);
             }
             match d.action {
                 Some(Action::ToggleEnabled) => {
@@ -609,11 +626,25 @@ fn drain(sh: &Shared) {
                         // full screen and as the fallback.
                         if cfg.native {
                             use macwin_screenshot::native;
-                            match (mode, clip) {
-                                (CaptureMode::Fullscreen, false) => return native::fullscreen(),
-                                (CaptureMode::Region, _) if native::open(false) => return,
-                                (CaptureMode::Window, _) if native::open(true) => return,
-                                _ => {}
+                            let mark = native::Mark::now();
+                            let opened = match (mode, clip) {
+                                (CaptureMode::Fullscreen, false) => {
+                                    native::fullscreen();
+                                    true
+                                }
+                                (CaptureMode::Region, _) => native::open(false),
+                                (CaptureMode::Window, _) => native::open(true),
+                                _ => false,
+                            };
+                            if opened {
+                                // Like macOS: the file lands on the Desktop (or the configured
+                                // folder); the clipboard-only shortcut keeps no file at all.
+                                let dest = (!clip).then(|| macwin_screenshot::save_dir(&cfg));
+                                let saved = native::collect(&mark, mode != CaptureMode::Fullscreen, dest.as_deref());
+                                if let (Some(p), Some(sh)) = (saved, SHARED.get()) {
+                                    (sh.listener)(EngineEvent::Capture(CaptureEvent::Saved { path: p.display().to_string() }));
+                                }
+                                return;
                             }
                         }
                         let ev = match macwin_screenshot::run(mode, clip, &cfg) {

@@ -49,7 +49,21 @@ fn key(vk: u16, up: bool) -> INPUT {
 }
 
 fn chord(vks: &[u16]) {
-    let mut v: Vec<INPUT> = vks.iter().map(|&k| key(k, false)).collect();
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    // The user is still holding the trigger (Cmd = Alt, Shift, maybe Ctrl). Windows
+    // tracks Alt as down even though our hook hid it from apps, so lift all of
+    // them, or it would see e.g. Win+Alt+PrintScreen (a Game Bar shortcut).
+    // Shift/Ctrl reach Windows normally, so their state is readable; Alt (Cmd)
+    // was hidden by our hook and must be lifted unconditionally — behind a
+    // no-op mask key so a lone Alt release can't open a menu bar.
+    let mut v: Vec<INPUT> = vec![key(0xE8, false), key(0xE8, true), key(0xA4, true), key(0xA5, true)];
+    v.extend(
+        [0xA0u16, 0xA1, 0xA2, 0xA3]
+            .into_iter()
+            .filter(|&k| !vks.contains(&k) && unsafe { GetAsyncKeyState(k as i32) } < 0)
+            .map(|k| key(k, true)),
+    );
+    v.extend(vks.iter().map(|&k| key(k, false)));
     v.extend(vks.iter().rev().map(|&k| key(k, true)));
     unsafe {
         SendInput(&v, std::mem::size_of::<INPUT>() as i32);
@@ -228,4 +242,103 @@ pub fn toggle_window_mode() {
     if set_mode_any(if window { MODE_WINDOW } else { MODE_RECT }) {
         WINDOW_MODE.store(window, Ordering::Release);
     }
+}
+
+// ───────────── after the capture: put the file on the Desktop, like macOS ─────────────
+
+/// Windows' Screenshots folder (where Win+PrintScreen and Snipping Tool auto-save go).
+fn screenshots_dir() -> Option<std::path::PathBuf> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_Screenshots, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+    unsafe {
+        let p = SHGetKnownFolderPath(&FOLDERID_Screenshots, KF_FLAG_DEFAULT, None).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s.map(Into::into)
+    }
+}
+
+fn clipboard_seq() -> u32 {
+    unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() }
+}
+
+/// State taken right before a native capture, to recognise its result.
+pub struct Mark {
+    dir: Option<std::path::PathBuf>,
+    existing: std::collections::HashSet<std::ffi::OsString>,
+    clip: u32,
+}
+
+impl Mark {
+    pub fn now() -> Mark {
+        let dir = screenshots_dir();
+        let existing = dir
+            .as_ref()
+            .and_then(|d| std::fs::read_dir(d).ok())
+            .map(|it| it.flatten().map(|e| e.file_name()).collect())
+            .unwrap_or_default();
+        Mark { dir, existing, clip: clipboard_seq() }
+    }
+
+    /// A screenshot file Windows created since the mark (fully written).
+    fn new_file(&self) -> Option<std::path::PathBuf> {
+        let dir = self.dir.as_ref()?;
+        let p = std::fs::read_dir(dir).ok()?.flatten().find(|e| {
+            !self.existing.contains(&e.file_name())
+                && e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("png") || x.eq_ignore_ascii_case("jpg"))
+        })?;
+        let path = p.path();
+        // Wait until the size stops changing.
+        let mut last = u64::MAX;
+        for _ in 0..20 {
+            let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            if len > 0 && len == last {
+                return Some(path);
+            }
+            last = len;
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Some(path)
+    }
+}
+
+/// After a native capture: move the file Windows saved into `dest_dir` with a
+/// Mac-style name (`截圖 2026-12-19 15.04.05.png`), or save the clipboard image
+/// there when Windows did not auto-save. `dest_dir = None` (clipboard-only
+/// shortcut) removes Windows' auto-saved copy instead. Returns the saved path.
+/// Cancelled captures (Esc) produce nothing.
+pub fn collect(mark: &Mark, wait_for_overlay: bool, dest_dir: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    if wait_for_overlay {
+        let give_up = Instant::now() + Duration::from_secs(300);
+        while active() && Instant::now() < give_up {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    let deadline = Instant::now() + Duration::from_millis(if wait_for_overlay { 2500 } else { 4000 });
+    loop {
+        if let Some(src) = mark.new_file() {
+            let Some(dir) = dest_dir else {
+                let _ = std::fs::remove_file(&src);
+                return None;
+            };
+            let _ = std::fs::create_dir_all(dir);
+            let dest = crate::next_path(dir);
+            let dest = if src.extension().is_some_and(|x| x.eq_ignore_ascii_case("jpg")) { dest.with_extension("jpg") } else { dest };
+            let moved = std::fs::rename(&src, &dest).is_ok()
+                || (std::fs::copy(&src, &dest).is_ok() && std::fs::remove_file(&src).is_ok());
+            return moved.then_some(dest);
+        }
+        if Instant::now() > deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    // Auto-save is off in Snipping Tool: use what it put on the clipboard.
+    let dir = dest_dir?;
+    if clipboard_seq() == mark.clip {
+        return None; // nothing captured (cancelled)
+    }
+    let png = crate::image::clipboard_png()?;
+    let dest = crate::next_path(dir);
+    crate::image::write_file(&dest, &png).ok().map(|_| dest)
 }

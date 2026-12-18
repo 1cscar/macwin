@@ -481,6 +481,16 @@ impl Machine {
         Decision::pass()
     }
 
+    /// Role keys held but hidden from apps. Windows' own key state still counts
+    /// them as down, which shell shortcuts (Win+S, Win+PrintScreen…) see — so
+    /// the runtime lifts them before injecting anything.
+    pub fn held_roles(&self) -> Vec<u16> {
+        [self.cmd, self.opt]
+            .iter()
+            .filter_map(|r| if let Role::Held { vk, .. } = r { Some(*vk) } else { None })
+            .collect()
+    }
+
     /// Mouse buttons: Cmd+click → Ctrl+click (open in new tab, multi-select…).
     pub fn on_mouse(&mut self, button: u8, down: bool, ctx: Ctx) -> Decision {
         let b = button.min(2) as usize;
