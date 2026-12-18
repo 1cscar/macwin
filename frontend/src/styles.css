@@ -260,3 +260,9 @@ code { background: #f1f5f9; padding: 1px 6px; border-radius: 4px; font-size: 12.
   font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
 }
 .pill-stop:hover { background: #dc2626; }
+
+.notice.info { background: #eff6ff; border-color: #bfdbfe; color: #1e40af; }
+.update-box { margin: 8px 0; padding: 12px; border: 1px solid #bfdbfe; border-radius: 10px; background: #f8fbff; display: flex; flex-direction: column; gap: 8px; }
+.notes { white-space: pre-wrap; font: inherit; font-size: 12.5px; color: #475569; max-height: 140px; overflow: auto; }
+.bar { height: 8px; background: #dbeafe; border-radius: 999px; overflow: hidden; }
+.bar div { height: 100%; background: #2563eb; transition: width .2s; }

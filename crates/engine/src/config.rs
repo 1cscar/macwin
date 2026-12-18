@@ -91,11 +91,30 @@ impl Default for EngineConfig {
     }
 }
 
+/// App-level options (startup, privileges, updates).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GeneralConfig {
+    /// Start MacWin when you sign in to Windows.
+    pub autostart: bool,
+    /// Relaunch elevated so the hook also works in admin windows.
+    pub run_as_admin: bool,
+    /// Check GitHub Releases for updates at startup.
+    pub check_updates: bool,
+}
+
+impl Default for GeneralConfig {
+    fn default() -> Self {
+        Self { autostart: true, run_as_admin: false, check_updates: true }
+    }
+}
+
 /// Whole settings file. Unknown sections (screenshot, recorder, …) are kept
 /// verbatim in `extra` so saving from the UI never drops them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Config {
+    pub general: GeneralConfig,
     pub engine: EngineConfig,
     pub ime: ImeConfig,
     pub osd: OsdConfig,
@@ -290,6 +309,7 @@ mod tests {
     #[test]
     fn shipped_default_matches_code_default() {
         let c = Config::parse(DEFAULT_TOML).expect("config.toml parses");
+        assert_eq!(c.general, GeneralConfig::default());
         assert_eq!(c.engine, EngineConfig::default());
         assert_eq!(c.ime, ImeConfig::default());
         assert_eq!(c.osd, OsdConfig::default());

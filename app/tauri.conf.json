@@ -14,7 +14,11 @@
         "width": 980,
         "height": 680,
         "center": true,
-        "resizable": true
+        "resizable": true,
+        "label": "main",
+        "visible": false,
+        "minWidth": 820,
+        "minHeight": 560
       }
     ],
     "security": {
@@ -23,7 +27,40 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
-    "windows": {}
+    "targets": [
+      "nsis"
+    ],
+    "publisher": "MacWin contributors",
+    "copyright": "AGPL-3.0-or-later",
+    "category": "Utility",
+    "shortDescription": "Mac 鍵位、中英切換、截圖與錄影",
+    "longDescription": "在 Windows 上使用 Mac 的修飾鍵配置、Caps Lock 中英切換、Mac 風格截圖與螢幕錄影。",
+    "licenseFile": "../LICENSE",
+    "icon": [
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "webviewInstallMode": {
+        "type": "embedBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": [
+          "TradChinese",
+          "English"
+        ],
+        "displayLanguageSelector": false,
+        "startMenuFolder": "MacWin",
+        "installerHooks": "installer/hooks.nsh"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEFFN0IzNjQwQzhEMjM5NUIKUldSYk9kTElRRFo3cmhubDNtbU90b3l1a2pSV1JPbkhaSTlRTTN5d1E4amNiSW1lSGtSRVZYWkoK",
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

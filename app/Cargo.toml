@@ -14,7 +14,8 @@ base64 = "0.23"
 macwin-engine = { path = "../crates/engine" }
 macwin-recorder = { path = "../crates/recorder" }
 macwin-screenshot = { path = "../crates/screenshot" }
-windows = { workspace = true }
+windows = { workspace = true, features = ["Win32_Security", "Win32_System_Registry", "Win32_UI_Shell"] }
+tauri-plugin-updater = "2"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

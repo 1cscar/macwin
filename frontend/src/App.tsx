@@ -19,7 +19,10 @@ type EngineConfig = {
   exclusions: string[];
   auto_disable_fullscreen: boolean;
 };
+type GeneralConfig = { autostart: boolean; run_as_admin: boolean; check_updates: boolean };
+type UpdateInfo = { current: string; version: string; notes: string | null };
 type Config = {
+  general: GeneralConfig;
   engine: EngineConfig;
   ime: { per_app_state: boolean; toggle_method: "auto" | "imm" | "shift" | "ctrl_space" };
   osd: { enabled: boolean; duration_ms: number };
@@ -42,10 +45,10 @@ type Status = { enabled: boolean; excluded: boolean; fullscreen?: boolean; foreg
 type EngineEvent =
   | { type: "enabled"; value: boolean }
   | { type: "ime"; value: "Chinese" | "English" }
-  | { type: "foreground"; value: { exe: string; excluded: boolean } }
+  | { type: "foreground"; value: { exe: string; excluded: boolean; fullscreen: boolean } }
   | { type: "capture"; value: CaptureEvent };
 
-const PAGES = ["總覽", "鍵位與快捷鍵", "中英切換", "排除清單", "截圖", "錄影", "設定檔"] as const;
+const PAGES = ["總覽", "鍵位與快捷鍵", "中英切換", "排除清單", "截圖", "錄影", "一般", "設定檔"] as const;
 type Page = (typeof PAGES)[number];
 
 export default function App() {
@@ -56,6 +59,7 @@ export default function App() {
   const [notices, setNotices] = useState<string[]>([]);
   const [dirty, setDirty] = useState(false);
   const [toast, setToast] = useState("");
+  const [update, setUpdate] = useState<UpdateInfo | null>(null);
 
   const flash = (msg: string) => {
     setToast(msg);
@@ -88,7 +92,7 @@ export default function App() {
         if (!s) return s;
         if (payload.type === "enabled") return { ...s, enabled: payload.value };
         if (payload.type === "ime") return { ...s, ime: payload.value };
-        return { ...s, foreground: payload.value.exe, excluded: payload.value.excluded };
+        return { ...s, foreground: payload.value.exe, excluded: payload.value.excluded, fullscreen: payload.value.fullscreen };
       });
       if (payload.type === "enabled") setConfig((c) => c && { ...c, engine: { ...c.engine, enabled: payload.value } });
     });
@@ -97,9 +101,13 @@ export default function App() {
       if (payload.state === "saved") flash(`錄影已儲存：${payload.path.split(/[\\/]/).pop()}`);
       if (payload.state === "failed") setNotices((n) => [...n, `錄影失敗：${payload.error}`]);
     });
+    const un3 = listen<string>("goto-page", ({ payload }) => setPage(payload as Page));
+    const un4 = listen<UpdateInfo>("update-available", ({ payload }) => setUpdate(payload));
     return () => {
       un.then((f) => f());
       un2.then((f) => f());
+      un3.then((f) => f());
+      un4.then((f) => f());
     };
   }, [refresh]);
 
@@ -157,11 +165,20 @@ export default function App() {
         <header className="topbar">
           <h1>{page}</h1>
           <div className="topbar-right">
-            {status?.excluded && <span className="badge warn">{status.fullscreen ? "全螢幕自動暫停" : `排除中：${status.foreground}`}</span>}
+            {status?.fullscreen && <span className="badge warn">全螢幕自動暫停</span>}
+            {status?.excluded && <span className="badge warn">排除中：{status.foreground}</span>}
             <span className={`badge ${status?.enabled ? "on" : "off"}`}>{status?.enabled ? "映射已啟用" : "映射已停用"}</span>
           </div>
         </header>
 
+        {update && page !== "一般" && (
+          <div className="notice info">
+            有新版本 v{update.version}（目前 v{update.current}）
+            <button className="link" onClick={() => setPage("一般")}>
+              前往更新
+            </button>
+          </div>
+        )}
         {notices.length > 0 && (
           <div className="notice">
             {notices.map((n, i) => (
@@ -181,6 +198,7 @@ export default function App() {
             {page === "排除清單" && <Exclusions config={config} status={status} setEngine={setEngine} />}
             {page === "截圖" && <Screenshot config={config} edit={edit} />}
             {page === "錄影" && <Recorder config={config} edit={edit} />}
+            {page === "一般" && <General config={config} edit={edit} update={update} setUpdate={setUpdate} />}
             {page === "設定檔" && <ConfigFile onReload={refresh} setNotices={setNotices} flash={flash} />}
           </>
         )}
@@ -249,7 +267,7 @@ function Overview({ config, status }: { config: Config; status: Status }) {
       <Card title="目前狀態">
         <p className="hint">前景程式：{status.foreground || "—"}</p>
         <p className="hint">輸入法：{status.ime === "Chinese" ? "中" : status.ime === "English" ? "英 (A)" : "尚未切換過"}</p>
-        <p className="hint">{status.excluded ? "此程式在排除清單中，按鍵原樣通過。" : "映射作用中。"}</p>
+        <p className="hint">{status.fullscreen ? "全螢幕程式在前景，自動暫停映射。" : status.excluded ? "此程式在排除清單中，按鍵原樣通過。" : "映射作用中。"}</p>
       </Card>
       <Card title="中英切換">
         <p className="hint">{e.caps_lock_switch ? `短按 Caps Lock 切中/英，按住超過 ${e.tap_threshold_ms}ms 為大寫鎖定。` : "Caps Lock 維持原本行為。"}</p>
@@ -266,7 +284,7 @@ function Overview({ config, status }: { config: Config; status: Status }) {
       </Card>
       <Card title="小提醒">
         <p className="hint">單按 Option（Win）仍會打開開始功能表；Cmd+Tab 等同 Alt+Tab。</p>
-        <p className="hint">以系統管理員身分執行的視窗收不到映射（M5 會加入管理員啟動選項）。</p>
+        <p className="hint">以系統管理員身分執行的視窗需要在「一般」開啟管理員權限才收得到映射。</p>
       </Card>
     </section>
   );
@@ -526,6 +544,101 @@ function Recorder({ config, edit }: { config: Config; edit: (fn: (c: Config) => 
   );
 }
 
+
+function General({
+  config,
+  edit,
+  update,
+  setUpdate,
+}: {
+  config: Config;
+  edit: (fn: (c: Config) => Config) => void;
+  update: UpdateInfo | null;
+  setUpdate: (u: UpdateInfo | null) => void;
+}) {
+  const g = config.general;
+  const set = <K extends keyof GeneralConfig>(k: K, v: GeneralConfig[K]) => edit((c) => ({ ...c, general: { ...c.general, [k]: v } }));
+  const [info, setInfo] = useState<{ version: string; elevated: boolean; update_source: string | null } | null>(null);
+  const [msg, setMsg] = useState("");
+  const [progress, setProgress] = useState<number | null>(null);
+  useEffect(() => {
+    invoke<typeof info>("system_info").then(setInfo);
+    const un = listen<number>("update-progress", ({ payload }) => setProgress(payload));
+    return () => {
+      un.then((f) => f());
+    };
+  }, []);
+  const check = async () => {
+    setMsg("檢查中…");
+    try {
+      const u = await invoke<UpdateInfo | null>("update_check");
+      setUpdate(u);
+      setMsg(u ? "" : "已是最新版本");
+    } catch (e) {
+      setMsg(String(e));
+    }
+  };
+  const install = async () => {
+    setProgress(0);
+    try {
+      await invoke("update_install");
+    } catch (e) {
+      setProgress(null);
+      setMsg(`更新失敗：${e}`);
+    }
+  };
+  return (
+    <section className="stack">
+      <Card title="啟動">
+        <Toggle label="登入 Windows 時自動啟動" hint="啟動後只在系統匣顯示圖示" checked={g.autostart} onChange={(v) => set("autostart", v)} />
+        <Toggle
+          label="以系統管理員身分執行"
+          hint="一般權限的程式攔不到「以系統管理員身分執行」視窗裡的按鍵。開啟後每次啟動會跳 UAC；開機自動啟動改用工作排程器，不會每次詢問。"
+          checked={g.run_as_admin}
+          onChange={(v) => set("run_as_admin", v)}
+        />
+        <p className="hint">
+          目前權限：{info?.elevated ? "系統管理員" : "一般使用者"}
+          {!info?.elevated && (
+            <button className="link" onClick={() => invoke("restart_elevated").catch((e) => setMsg(String(e)))}>
+              立即以管理員重新啟動
+            </button>
+          )}
+        </p>
+      </Card>
+      <Card title="更新">
+        <Toggle label="啟動時檢查新版本" checked={g.check_updates} onChange={(v) => set("check_updates", v)} />
+        <p className="hint">
+          目前版本 v{info?.version}　·　來源：{info?.update_source ?? "本機開發版（不檢查更新）"}
+        </p>
+        {update && (
+          <div className="update-box">
+            <div className="row-label">新版本 v{update.version} 可以安裝</div>
+            {update.notes && <pre className="notes">{update.notes}</pre>}
+            {progress !== null ? (
+              <div className="bar">
+                <div style={{ width: `${progress}%` }} />
+              </div>
+            ) : (
+              <button className="primary" onClick={install}>
+                下載並安裝（完成後自動重新啟動）
+              </button>
+            )}
+          </div>
+        )}
+        <div className="btns">
+          <button className="ghost" onClick={check} disabled={!info?.update_source}>
+            檢查更新
+          </button>
+          {msg && <span className="hint">{msg}</span>}
+        </div>
+      </Card>
+      <Card title="關於">
+        <p className="hint">MacWin 以 AGPL-3.0 授權開源。鍵盤 hook 只在本機處理按鍵，不記錄、不上傳任何輸入內容。</p>
+      </Card>
+    </section>
+  );
+}
 
 function ConfigFile({ onReload, setNotices, flash }: { onReload: () => void; setNotices: (n: string[]) => void; flash: (m: string) => void }) {
   const [path, setPath] = useState("");

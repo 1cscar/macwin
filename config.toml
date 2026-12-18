@@ -2,6 +2,11 @@
 # 位置：%APPDATA%\MacWin\config.toml（第一次啟動時以本檔內容建立）
 # 修改後在設定介面按「重新載入」，或重新啟動 MacWin 生效。
 
+[general]
+autostart = true             # 登入 Windows 時自動啟動
+run_as_admin = false         # 以系統管理員身分執行（才能映射「以系統管理員身分執行」的視窗；啟動時會跳 UAC）
+check_updates = true         # 啟動時檢查 GitHub Releases 是否有新版本
+
 [engine]
 enabled = true               # 全域開關狀態
 toggle_hotkey = "ctrl+alt+m" # 一鍵開關（實體按鍵）

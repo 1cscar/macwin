@@ -40,7 +40,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowTextW,
+    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, InternalGetWindowText,
     GetWindowThreadProcessId, PostThreadMessageW, SetTimer, SetWindowsHookExW, TranslateMessage,
     EVENT_SYSTEM_FOREGROUND, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG,
     WH_KEYBOARD_LL, WINEVENT_OUTOFCONTEXT, WM_APP, WM_KEYDOWN, WM_SYSKEYDOWN, WM_TIMER,
@@ -52,7 +52,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 pub enum EngineEvent {
     Enabled(bool),
     Ime(ImeLanguage),
-    Foreground { exe: String, excluded: bool },
+    Foreground { exe: String, excluded: bool, fullscreen: bool },
     Capture(CaptureEvent),
     /// Cmd+Shift+5 pressed.
     CaptureBar,
@@ -202,7 +202,7 @@ impl Engine {
     pub fn status(&self) -> Status {
         Status {
             enabled: self.enabled(),
-            excluded: self.shared.excluded.load(Ordering::Acquire) || self.shared.fullscreen.load(Ordering::Acquire),
+            excluded: self.shared.excluded.load(Ordering::Acquire),
             fullscreen: self.shared.fullscreen.load(Ordering::Acquire),
             foreground: self.shared.foreground.lock().unwrap().clone(),
             ime: *self.shared.last_ime.lock().unwrap(),
@@ -441,15 +441,36 @@ unsafe extern "system" fn on_foreground(
 fn check_fullscreen(sh: &Shared) {
     use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN};
     let on = sh.config.read().unwrap().engine.auto_disable_fullscreen
-        && matches!(
-            unsafe { SHQueryUserNotificationState() },
-            Ok(s) if s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE || s == QUNS_BUSY
-        );
+        && match unsafe { SHQueryUserNotificationState() } {
+            Ok(s) if s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE => true,
+            // "Busy" is also reported in odd shell states: confirm the foreground
+            // window really covers its whole monitor (borderless full-screen games).
+            Ok(s) if s == QUNS_BUSY => unsafe { foreground_covers_monitor() },
+            _ => false,
+        };
     if sh.fullscreen.swap(on, Ordering::AcqRel) != on {
         let exe = sh.foreground.lock().unwrap().clone();
-        let excluded = on || sh.excluded.load(Ordering::Acquire);
-        (sh.listener)(EngineEvent::Foreground { exe, excluded });
+        let excluded = sh.excluded.load(Ordering::Acquire);
+        (sh.listener)(EngineEvent::Foreground { exe, excluded, fullscreen: on });
     }
+}
+
+unsafe fn foreground_covers_monitor() -> bool {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowRect};
+    let fg = GetForegroundWindow();
+    if fg.0.is_null() || fg == GetShellWindow() {
+        return false;
+    }
+    let mut r = RECT::default();
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    GetWindowRect(fg, &mut r).is_ok()
+        && GetMonitorInfoW(MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool()
+        && r.left <= mi.rcMonitor.left
+        && r.top <= mi.rcMonitor.top
+        && r.right >= mi.rcMonitor.right
+        && r.bottom >= mi.rcMonitor.bottom
 }
 
 fn restore_ime(sh: &Shared) {
@@ -479,7 +500,7 @@ unsafe fn update_foreground(hwnd: HWND, sh: &Shared) -> bool {
         changed
     };
     if changed || was_excluded != excluded {
-        (sh.listener)(EngineEvent::Foreground { exe, excluded });
+        (sh.listener)(EngineEvent::Foreground { exe, excluded, fullscreen: sh.fullscreen.load(Ordering::Acquire) });
     }
     changed
 }
@@ -490,7 +511,9 @@ unsafe fn window_identity(hwnd: HWND) -> (String, String) {
         return (String::new(), String::new());
     }
     let mut buf = [0u16; 512];
-    let n = GetWindowTextW(hwnd, &mut buf);
+    // InternalGetWindowText never sends WM_GETTEXT, so it cannot block on a
+    // busy window (including our own UI thread while it waits for the engine).
+    let n = InternalGetWindowText(hwnd, &mut buf);
     let title = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
 
     let mut pid = 0u32;

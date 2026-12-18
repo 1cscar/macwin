@@ -3,6 +3,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod record;
+mod system;
 
 use base64::Engine as _;
 use macwin_engine::{CaptureEvent, CaptureMode, Config, Engine, EngineEvent, Status};
@@ -15,6 +16,8 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry};
 
 struct AppState {
+    /// Update found by the last check, ready to install.
+    update: Mutex<Option<tauri_plugin_updater::Update>>,
     engine: Option<Engine>,
     path: PathBuf,
     /// Config warnings / engine start errors, shown in the UI.
@@ -32,9 +35,10 @@ impl AppState {
     }
 }
 
+/// The installer/updater version (tauri.conf, overridden from the release tag in CI).
 #[tauri::command]
-fn app_version() -> String {
-    env!("CARGO_PKG_VERSION").to_string()
+fn app_version(app: AppHandle) -> String {
+    app.package_info().version.to_string()
 }
 
 #[tauri::command]
@@ -46,9 +50,83 @@ fn get_config(state: tauri::State<AppState>) -> Result<Config, String> {
 #[tauri::command]
 fn save_config(state: tauri::State<AppState>, config: Config) -> Result<Vec<String>, String> {
     let engine = state.engine()?;
-    let warnings = engine.set_config(config);
-    engine.config().save(&state.path)?;
+    let general_changed = engine.config().general != config.general;
+    let mut warnings = engine.set_config(config);
+    let saved = engine.config();
+    saved.save(&state.path)?;
+    if general_changed {
+        if let Err(e) = system::apply_autostart(saved.general.autostart, saved.general.run_as_admin) {
+            warnings.push(format!("開機自動啟動設定失敗：{e}"));
+        }
+        if saved.general.run_as_admin && !system::is_elevated() {
+            warnings.push("「以系統管理員身分執行」會在下次啟動 MacWin 時生效（或按「立即以管理員重新啟動」）".into());
+        }
+    }
     Ok(warnings)
+}
+
+#[derive(serde::Serialize)]
+struct SystemInfo {
+    version: String,
+    elevated: bool,
+    update_source: Option<String>,
+}
+
+#[tauri::command]
+fn system_info(app: AppHandle) -> SystemInfo {
+    SystemInfo {
+        version: app.package_info().version.to_string(),
+        elevated: system::is_elevated(),
+        update_source: system::UPDATE_REPO.map(|r| format!("github.com/{r}")),
+    }
+}
+
+/// Restart MacWin elevated (UAC prompt).
+#[tauri::command]
+fn restart_elevated(app: AppHandle) -> Result<(), String> {
+    record::stop(&app);
+    if system::relaunch_elevated(&format!("--wait-for {}", std::process::id())) {
+        app.exit(0);
+        Ok(())
+    } else {
+        Err("未取得系統管理員權限".into())
+    }
+}
+
+#[tauri::command]
+async fn update_check(app: AppHandle) -> Result<Option<system::UpdateInfo>, String> {
+    let found = system::check_update(&app).await?;
+    let st = app.state::<AppState>();
+    Ok(match found {
+        Some((u, info)) => {
+            *st.update.lock().unwrap() = Some(u);
+            Some(info)
+        }
+        None => None,
+    })
+}
+
+/// Download, verify (signature), install and restart.
+#[tauri::command]
+async fn update_install(app: AppHandle) -> Result<(), String> {
+    let update = app.state::<AppState>().update.lock().unwrap().clone().ok_or("沒有可安裝的更新")?;
+    let _ = app.emit("update-progress", 0u64);
+    let a2 = app.clone();
+    let mut done = 0u64;
+    update
+        .download_and_install(
+            move |chunk, total| {
+                done += chunk as u64;
+                if let Some(t) = total {
+                    let _ = a2.emit("update-progress", done * 100 / t.max(1));
+                }
+            },
+            || {},
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    record::stop(&app);
+    app.restart();
 }
 
 /// Re-read the TOML file (after editing it by hand).
@@ -220,6 +298,24 @@ fn show_main(app: &AppHandle) {
     }
 }
 
+/// Engine events are handled on their own thread: the engine's worker must never
+/// wait on the UI (emitting while `setup` is still running would deadlock).
+fn event_dispatcher(app: AppHandle) -> std::sync::mpsc::Sender<EngineEvent> {
+    let (tx, rx) = std::sync::mpsc::channel::<EngineEvent>();
+    std::thread::Builder::new()
+        .name("macwin-events".into())
+        .spawn(move || {
+            while app.try_state::<record::RecState>().is_none() {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            for ev in rx {
+                on_engine_event(&app, ev);
+            }
+        })
+        .expect("event thread");
+    tx
+}
+
 fn on_engine_event(app: &AppHandle, ev: EngineEvent) {
     if let EngineEvent::CaptureBar = ev {
         let app = app.clone();
@@ -244,12 +340,27 @@ fn on_engine_event(app: &AppHandle, ev: EngineEvent) {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let autostart = args.iter().any(|a| a == "--autostart");
+    // After an elevated relaunch, let the old instance exit first (single instance).
+    if let Some(pid) = args.iter().position(|a| a == "--wait-for").and_then(|i| args.get(i + 1)).and_then(|p| p.parse().ok()) {
+        system::wait_for_pid(pid);
+    }
+    let path = Config::default_path();
+    let (config, load_err) = Config::load_or_create(&path);
+    let mut early_notices: Vec<String> = load_err.into_iter().collect();
+    if config.general.run_as_admin && !system::is_elevated() && !args.iter().any(|a| a == "--no-elevate") {
+        let pass = if autostart { "--autostart --no-elevate" } else { "--no-elevate" };
+        if system::relaunch_elevated(pass) {
+            return;
+        }
+        early_notices.push("未取得系統管理員權限，以一般權限執行（系統管理員視窗內的按鍵不會被映射）".into());
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
-        .setup(|app| {
-            let path = Config::default_path();
-            let (config, load_err) = Config::load_or_create(&path);
-            let mut notices: Vec<String> = load_err.into_iter().collect();
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .setup(move |app| {
+            let mut notices = std::mem::take(&mut early_notices);
             let enabled = config.engine.enabled;
 
             let toggle = CheckMenuItem::with_id(app, "toggle", "啟用 Mac 鍵位（Ctrl+Alt+M）", true, enabled, None::<&str>)?;
@@ -259,12 +370,15 @@ fn main() {
             let shot_full = MenuItem::with_id(app, "shot_full", "擷取全螢幕（⌘⇧3）", true, None::<&str>)?;
             let shot_region = MenuItem::with_id(app, "shot_region", "框選截圖（⌘⇧4）", true, None::<&str>)?;
             let rec_item = MenuItem::with_id(app, "record", "螢幕錄影…（⌘⇧5）", true, None::<&str>)?;
+            let update_item = MenuItem::with_id(app, "update", "檢查更新…", true, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
             let sep2 = PredefinedMenuItem::separator(app)?;
-            let menu = Menu::with_items(app, &[&toggle, &sep, &shot_full, &shot_region, &rec_item, &sep2, &open, &edit, &quit])?;
-
-            let handle = app.handle().clone();
-            let engine = match Engine::start(config, Box::new(move |ev| on_engine_event(&handle, ev))) {
+            let menu = Menu::with_items(app, &[&toggle, &sep, &shot_full, &shot_region, &rec_item, &sep2, &open, &edit, &update_item, &quit])?;
+            let general = config.general.clone();
+            let events = Mutex::new(event_dispatcher(app.handle().clone()));
+            let engine = match Engine::start(config, Box::new(move |ev| {
+                let _ = events.lock().unwrap().send(ev);
+            })) {
                 Ok((engine, warnings)) => {
                     notices.extend(warnings);
                     Some(engine)
@@ -274,8 +388,25 @@ fn main() {
                     None
                 }
             };
-            app.manage(AppState { engine, path, notices: Mutex::new(notices), tray_toggle: toggle, pending: Mutex::new(HashMap::new()) });
+            app.manage(AppState { engine, path, notices: Mutex::new(notices), tray_toggle: toggle, pending: Mutex::new(HashMap::new()), update: Mutex::new(None) });
             app.manage(record::RecState::new(rec_item));
+            if !autostart {
+                show_main(app.handle());
+            }
+            // Keep start-at-login pointing at this exe (it may have moved / been updated).
+            let h = app.handle().clone();
+            std::thread::spawn(move || {
+                if let Err(e) = system::apply_autostart(general.autostart, general.run_as_admin) {
+                    h.state::<AppState>().notices.lock().unwrap().push(format!("開機自動啟動設定失敗：{e}"));
+                }
+                if general.check_updates && system::UPDATE_REPO.is_some() {
+                    std::thread::sleep(std::time::Duration::from_secs(20));
+                    if let Ok(Some((u, info))) = tauri::async_runtime::block_on(system::check_update(&h)) {
+                        *h.state::<AppState>().update.lock().unwrap() = Some(u);
+                        let _ = h.emit("update-available", info);
+                    }
+                }
+            });
 
             TrayIconBuilder::with_id("main")
                 .icon(app.default_window_icon().cloned().expect("icon"))
@@ -302,6 +433,10 @@ fn main() {
                             }
                         }
                         "record" => record::capture_bar(app),
+                        "update" => {
+                            show_main(app);
+                            let _ = app.emit("goto-page", "一般");
+                        }
                         "quit" => {
                             record::stop(app);
                             app.exit(0)
@@ -353,7 +488,11 @@ fn main() {
             record_start,
             record_stop,
             record_status,
-            set_recorder
+            set_recorder,
+            system_info,
+            restart_elevated,
+            update_check,
+            update_install
         ])
         .run(tauri::generate_context!())
         .expect("error while running MacWin");
