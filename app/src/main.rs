@@ -153,6 +153,18 @@ fn set_enabled(state: tauri::State<AppState>, on: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Choose a save folder in Explorer's own dialog. `None` = cancelled.
+#[tauri::command]
+async fn pick_folder(window: tauri::WebviewWindow, current: String) -> Result<Option<String>, String> {
+    let owner = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+    let (tx, rx) = std::sync::mpsc::channel();
+    // The dialog needs a COM apartment and message loop of its own.
+    std::thread::spawn(move || {
+        let _ = tx.send(system::pick_folder(owner, &current));
+    });
+    tauri::async_runtime::spawn_blocking(move || rx.recv().map_err(|e| e.to_string())?).await.map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 fn test_osd(state: tauri::State<AppState>, text: String) -> Result<(), String> {
     state.engine()?.show_osd(text);
@@ -393,6 +405,9 @@ fn main() {
             };
             app.manage(AppState { engine, path, notices: Mutex::new(notices), tray_toggle: toggle, pending: Mutex::new(HashMap::new()), update: Mutex::new(None) });
             app.manage(record::RecState::new(rec_item));
+            if let Some(Ok(h)) = app.get_webview_window("main").map(|w| w.hwnd()) {
+                system::round_corners(h.0 as isize);
+            }
             if !autostart {
                 show_main(app.handle());
             }
@@ -438,7 +453,7 @@ fn main() {
                         "record" => record::capture_bar(app),
                         "update" => {
                             show_main(app);
-                            let _ = app.emit("goto-page", "一般");
+                            let _ = app.emit("goto-page", "about");
                         }
                         "quit" => {
                             record::stop(app);
@@ -483,6 +498,7 @@ fn main() {
             take_notices,
             set_enabled,
             test_osd,
+            pick_folder,
             config_path,
             open_config_file,
             capture,

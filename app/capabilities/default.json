@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Settings window, screenshot annotator, capture toolbar and recording pill",
   "windows": ["main", "annotate-*", "capturebar", "recbar"],
-  "permissions": ["core:default", "core:window:allow-close", "core:window:allow-start-dragging"]
+  "permissions": ["core:default", "core:window:allow-close", "core:window:allow-minimize", "core:window:allow-toggle-maximize", "core:window:allow-start-dragging"]
 }

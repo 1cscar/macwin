@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useState } from "react";
+import { Icon, IconName } from "./ui";
 
 type RecorderConfig = {
   encoder: "h264" | "hevc" | "av1";
@@ -34,46 +35,37 @@ export default function CaptureBar() {
     await invoke("set_recorder", { recorder: next });
   };
 
+  const option = (k: "mic" | "system_audio" | "show_clicks", icon: IconName, label: string) => (
+    <button className={`opt ${rec?.[k] ? "on" : ""}`} aria-pressed={!!rec?.[k]} aria-label={label} title={label} onClick={() => toggle(k)}>
+      <Icon name={icon} size={18} />
+    </button>
+  );
+
   return (
     <div className="cbar" data-tauri-drag-region>
-      <button className="cbar-btn" title="擷取全螢幕" onClick={() => shot("fullscreen")}>
-        <span className="ico">▣</span>
-        <small>全螢幕</small>
+      <button className="close" aria-label="關閉" title="關閉" onClick={close}>
+        <Icon name="close" size={12} />
       </button>
-      <button className="cbar-btn" title="擷取視窗" onClick={() => shot("window")}>
-        <span className="ico">❐</span>
-        <small>視窗</small>
+      <button aria-label="截取全螢幕" title="截取全螢幕" onClick={() => shot("fullscreen")}>
+        <Icon name="screen" size={24} />
       </button>
-      <button className="cbar-btn" title="擷取選取範圍" onClick={() => shot("region")}>
-        <span className="ico">⬚</span>
-        <small>選取範圍</small>
+      <button aria-label="截取視窗" title="截取視窗" onClick={() => shot("window")}>
+        <Icon name="window" size={24} />
       </button>
-      <span className="cbar-sep" />
-      <button className="cbar-btn rec" title="錄製全螢幕" onClick={() => record(false)}>
-        <span className="ico">◉</span>
-        <small>錄製螢幕</small>
+      <button aria-label="截取範圍" title="截取範圍" onClick={() => shot("region")}>
+        <Icon name="region" size={24} />
       </button>
-      <button className="cbar-btn rec" title="錄製選取範圍" onClick={() => record(true)}>
-        <span className="ico">⦿</span>
-        <small>錄製範圍</small>
+      <span className="sep" />
+      <button aria-label="錄製螢幕" title="錄製螢幕" onClick={() => record(false)}>
+        <Icon name="screen" size={24} dot />
       </button>
-      <span className="cbar-sep" />
-      {rec && (
-        <div className="cbar-opts">
-          <label>
-            <input type="checkbox" checked={rec.system_audio} onChange={() => toggle("system_audio")} /> 系統聲音
-          </label>
-          <label>
-            <input type="checkbox" checked={rec.mic} onChange={() => toggle("mic")} /> 麥克風
-          </label>
-          <label>
-            <input type="checkbox" checked={rec.show_clicks} onChange={() => toggle("show_clicks")} /> 顯示點擊
-          </label>
-        </div>
-      )}
-      <button className="cbar-close" title="關閉 (Esc)" onClick={close}>
-        ✕
+      <button aria-label="錄製範圍" title="錄製範圍" onClick={() => record(true)}>
+        <Icon name="region" size={24} dot />
       </button>
+      <span className="sep" />
+      {option("system_audio", "speaker", "系統聲音")}
+      {option("mic", "mic", "麥克風")}
+      {option("show_clicks", "cursor", "顯示點按")}
     </div>
   );
 }

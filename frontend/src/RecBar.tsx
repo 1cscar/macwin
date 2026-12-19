@@ -18,8 +18,8 @@ export default function RecBar() {
       <span className="pill-time" data-tauri-drag-region>
         {time}
       </span>
-      <button className="pill-stop" onClick={() => invoke("record_stop")} title="停止錄影（⌘⇧5）">
-        ■ 停止
+      <button className="pill-stop" onClick={() => invoke("record_stop")} aria-label="停止錄影" title="停止（⌘⇧5）">
+        <i />
       </button>
     </div>
   );

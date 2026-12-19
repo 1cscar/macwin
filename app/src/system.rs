@@ -156,3 +156,112 @@ pub async fn check_update(app: &tauri::AppHandle) -> Result<Option<(tauri_plugin
         (u, info)
     }))
 }
+
+/// Full path of a shell item; `None` for "This PC" and the like.
+unsafe fn item_path(item: &windows::Win32::UI::Shell::IShellItem) -> Option<String> {
+    let name = item.GetDisplayName(windows::Win32::UI::Shell::SIGDN_FILESYSPATH).ok()?;
+    let path = name.to_string().ok();
+    windows::Win32::System::Com::CoTaskMemFree(Some(name.0 as *const _));
+    path
+}
+
+/// The dialog turns the Desktop folder into the shell's virtual root, which it then
+/// refuses to select. Filling in the folder's path while it is open makes it work.
+mod desktop_fix {
+    use windows::core::{implement, Result, HSTRING};
+    use windows::Win32::UI::Shell::{
+        IFileDialog, IFileDialogEvents, IFileDialogEvents_Impl, IShellItem, FDE_OVERWRITE_RESPONSE, FDE_SHAREVIOLATION_RESPONSE,
+    };
+
+    #[implement(IFileDialogEvents)]
+    pub struct DesktopFix {
+        pub desktop: Option<String>,
+    }
+
+    impl IFileDialogEvents_Impl for DesktopFix_Impl {
+        fn OnFileOk(&self, _: Option<&IFileDialog>) -> Result<()> {
+            Ok(())
+        }
+        fn OnFolderChanging(&self, _: Option<&IFileDialog>, _: Option<&IShellItem>) -> Result<()> {
+            Ok(())
+        }
+        fn OnFolderChange(&self, dialog: Option<&IFileDialog>) -> Result<()> {
+            let Some(dialog) = dialog else { return Ok(()) };
+            unsafe {
+                let here = dialog.GetFolder().ok().and_then(|f| super::item_path(&f));
+                let name = if here.is_some() && here == self.desktop { here.unwrap_or_default() } else { String::new() };
+                dialog.SetFileName(&HSTRING::from(name))
+            }
+        }
+        fn OnSelectionChange(&self, _: Option<&IFileDialog>) -> Result<()> {
+            Ok(())
+        }
+        fn OnShareViolation(&self, _: Option<&IFileDialog>, _: Option<&IShellItem>) -> Result<FDE_SHAREVIOLATION_RESPONSE> {
+            Ok(FDE_SHAREVIOLATION_RESPONSE(0))
+        }
+        fn OnTypeChange(&self, _: Option<&IFileDialog>) -> Result<()> {
+            Ok(())
+        }
+        fn OnOverwrite(&self, _: Option<&IFileDialog>, _: Option<&IShellItem>) -> Result<FDE_OVERWRITE_RESPONSE> {
+            Ok(FDE_OVERWRITE_RESPONSE(0))
+        }
+    }
+}
+
+/// Explorer's "Select folder" dialog, starting at `current`.
+pub fn pick_folder(owner: isize, current: &str) -> Result<Option<String>, String> {
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+    };
+    use windows::Win32::UI::Shell::{
+        FOLDERID_Desktop, FileOpenDialog, IFileDialogEvents, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, SHGetKnownFolderItem,
+        FOS_PICKFOLDERS, KF_FLAG_DEFAULT,
+    };
+    unsafe {
+        let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+        let pick = || -> windows::core::Result<Option<String>> {
+            let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+            dialog.SetOptions(dialog.GetOptions()? | FOS_PICKFOLDERS)?;
+            dialog.SetTitle(&HSTRING::from("選擇存檔位置"))?;
+            let desktop = SHGetKnownFolderItem::<_, IShellItem>(&FOLDERID_Desktop, KF_FLAG_DEFAULT, None);
+            let desktop_path = desktop.as_ref().ok().and_then(|d| item_path(d));
+            let events: IFileDialogEvents = desktop_fix::DesktopFix { desktop: desktop_path.clone() }.into();
+            dialog.Advise(&events)?;
+            let from_desktop = current.is_empty() || current.eq_ignore_ascii_case("desktop");
+            let start: windows::core::Result<IShellItem> =
+                if from_desktop { desktop } else { SHCreateItemFromParsingName(&HSTRING::from(current), None) };
+            if let Ok(item) = start {
+                let _ = dialog.SetFolder(&item);
+            }
+            if let Err(e) = dialog.Show(HWND(owner as *mut _)) {
+                return if e.code() == ERROR_CANCELLED.to_hresult() { Ok(None) } else { Err(e) };
+            }
+            let Some(path) = item_path(&dialog.GetResult()?) else { return Ok(Some(String::new())) };
+            Ok(Some(if Some(&path) == desktop_path.as_ref() { "Desktop".into() } else { path }))
+        };
+        let result = match pick() {
+            Ok(Some(p)) if p.is_empty() => Err("這個位置無法存檔，請選擇資料夾".into()),
+            r => r.map_err(|e| e.to_string()),
+        };
+        if com {
+            CoUninitialize();
+        }
+        result
+    }
+}
+
+/// Windows 11 rounds framed windows only; ask for it on our frameless one.
+pub fn round_corners(hwnd: isize) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            HWND(hwnd as *mut _),
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &DWMWCP_ROUND as *const _ as *const _,
+            std::mem::size_of_val(&DWMWCP_ROUND) as u32,
+        );
+    }
+}

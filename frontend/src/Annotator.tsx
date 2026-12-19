@@ -210,7 +210,7 @@ export default function Annotator({ id }: { id: number }) {
     try {
       await invoke("annotate_copy", { dataUrl: dataUrl() });
       setError("");
-      setFlash("已複製到剪貼簿");
+      setFlash("已拷貝");
       window.setTimeout(() => setFlash(""), 1800);
     } catch (e) {
       setError(String(e));
@@ -226,9 +226,8 @@ export default function Annotator({ id }: { id: number }) {
       <header className="annot-bar">
         <div className="annot-group">
           {TOOLS.map(([t, icon, label]) => (
-            <button key={t} title={label} className={`tool ${tool === t ? "on" : ""}`} onClick={() => setTool(t)}>
-              <span>{icon}</span>
-              <small>{label}</small>
+            <button key={t} title={label} aria-label={label} className={`tool ${tool === t ? "on" : ""}`} onClick={() => setTool(t)}>
+              {icon}
             </button>
           ))}
         </div>
@@ -238,33 +237,33 @@ export default function Annotator({ id }: { id: number }) {
           ))}
           <span className="sep" />
           {WIDTHS.map((w) => (
-            <button key={w} className={`tool thin ${width === w ? "on" : ""}`} onClick={() => setWidth(w)} title={`粗細 ${w}`}>
+            <button key={w} className={`tool ${width === w ? "on" : ""}`} onClick={() => setWidth(w)} title={`粗細 ${w}`}>
               <span className="line" style={{ height: Math.max(2, w / 2) }} />
             </button>
           ))}
           <span className="sep" />
-          <button className="tool thin" onClick={undo} disabled={!shapes.length} title="復原 Ctrl+Z">
+          <button className="tool" onClick={undo} disabled={!shapes.length} title="復原 Ctrl+Z">
             ↶
           </button>
-          <button className="tool thin" onClick={redoOne} disabled={!redo.length} title="重做 Ctrl+Y">
+          <button className="tool" onClick={redoOne} disabled={!redo.length} title="重做 Ctrl+Y">
             ↷
           </button>
         </div>
         <div className="annot-group">
-          <button className="ghost" onClick={discard} disabled={busy}>
+          <button className="btn" onClick={discard} disabled={busy}>
             捨棄
           </button>
-          <button className="ghost" onClick={copy} disabled={!img || busy}>
-            複製
+          <button className="btn" onClick={copy} disabled={!img || busy}>
+            拷貝
           </button>
-          <button className="primary" onClick={save} disabled={!img || busy}>
+          <button className="btn primary" onClick={save} disabled={!img || busy}>
             儲存
           </button>
         </div>
       </header>
       <div className="annot-stage">
-        {error && <div className="notice">⚠ {error}</div>}
-        {!img && !error && <div className="hint">載入中…</div>}
+        {error && <div className="banner">{error}</div>}
+        {!img && !error && <div className="sub">載入中…</div>}
         <div className="annot-canvas" style={{ display: img ? "inline-block" : "none" }}>
           <canvas
             ref={canvas}
@@ -291,7 +290,7 @@ export default function Annotator({ id }: { id: number }) {
         </div>
       </div>
       <footer className="annot-foot">
-        {name && <span>儲存為：{name}</span>} · 關閉視窗＝保留原圖
+        {name}
         {flash && <span className="annot-flash">{flash}</span>}
       </footer>
     </div>
