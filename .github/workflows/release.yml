@@ -80,6 +80,8 @@ jobs:
           $exe = Get-ChildItem $dir -Filter "*-setup.exe" | Select-Object -First 1
           New-Item -ItemType Directory -Force out | Out-Null
           Copy-Item $exe.FullName out/
+          # Same file under a fixed name, for the download button in the README.
+          Copy-Item $exe.FullName out/MacWin-setup.exe
           $sig = "$($exe.FullName).sig"
           if (Test-Path $sig) {
             Copy-Item $sig out/
@@ -104,6 +106,6 @@ jobs:
           files: out/*
           generate_release_notes: true
           body: |
-            下載 **MacWin_${{ env.APP_VERSION }}_x64-setup.exe**，雙擊安裝即可（不需系統管理員權限，會建立桌面捷徑）。
+            下載 **MacWin-setup.exe**，雙擊安裝即可。
 
-            若 Windows SmartScreen / Defender 跳出警告，請看 README 的「防毒誤判說明」。
+            若 Windows 跳出警告，按「其他資訊 → 仍要執行」。

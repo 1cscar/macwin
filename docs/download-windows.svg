@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="64" viewBox="0 0 300 64" role="img" aria-label="下載 Windows 版">
+  <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3d9bff"/><stop offset="1" stop-color="#0066e8"/></linearGradient></defs>
+  <rect width="300" height="64" rx="16" fill="url(#g)"/>
+  <g fill="#fff"><path d="M38 23.2l10-1.4v9.7H38zM49.5 21.6L63 19.7v11.8H49.5zM38 33h10v9.7l-10-1.4zM49.5 33H63v11.8l-13.5-1.9z"/></g>
+  <text x="82" y="40" fill="#fff" font-family="-apple-system,'Segoe UI','PingFang TC','Microsoft JhengHei UI',sans-serif" font-size="22" font-weight="600" textLength="184">下載 Windows 版</text>
+</svg>
