@@ -63,8 +63,14 @@ fn main() {
                 let ok = write_language(h, want);
                 println!("imm {want:?} ok={ok} {:?}", t.elapsed());
             }
+            // Type a UTF-16 code unit as text.
+            "t" => {
+                let c = hex(v);
+                let i = [KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP].map(|f| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: c, dwFlags: f, time: 0, dwExtraInfo: INJECT_TAG } } });
+                unsafe { SendInput(&i, std::mem::size_of::<INPUT>() as i32) };
+            }
             "tog" => println!("toggle -> {:?}", bridge.toggle("x")),
-            "p" => type_punctuation(hex(v), 0xA0),
+            "p" => type_punctuation(PunctKey { vk: hex(v), shift: Some(0xA0), option: false }, None),
             // Give the window the US keyboard.
             "us" => unsafe {
                 let _ = PostMessageW(h, WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(0x0409_0409));

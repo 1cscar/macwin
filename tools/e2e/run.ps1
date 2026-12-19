@@ -119,6 +119,19 @@ Tap @(0x20); Start-Sleep -Milliseconds 400
 Check "Space again → rectangle" (Mode) "矩形"
 Tap @(0x1B); Start-Sleep -Milliseconds 500
 
+# 12. Remote session: Ctrl+Shift+4 as well (a Mac keeps Cmd+Shift+4 for itself)
+if ($Remote) {
+  [K]::SetForegroundWindow($h) | Out-Null; Start-Sleep -Milliseconds 400
+  Tap @($CTRL, $SHIFT, 0x34)
+  $deadline = (Get-Date).AddSeconds(3); $overlay = $null
+  while (-not $overlay -and (Get-Date) -lt $deadline) {
+    $overlay = $A::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children, (New-Object System.Windows.Automation.PropertyCondition($A::ClassNameProperty, "XamlWindow")))
+    Start-Sleep -Milliseconds 50
+  }
+  Check "remote Ctrl+Shift+4 → overlay" ([string]($overlay -ne $null)) "True"
+  Start-Sleep -Milliseconds 600; Tap @(0x1B); Start-Sleep -Milliseconds 500
+}
+
 Stop-Process -Id $host_.Id -ErrorAction SilentlyContinue
 Check "no stuck modifiers" ([string](@(0x5B,0x12,0x11,0x10) | Where-Object { [K]::GetAsyncKeyState($_) -lt 0 }).Count) "0"
 $results | ForEach-Object { "{0,-36} {1,-5} got=[{2}] want=[{3}]" -f $_.Test, $_.OK, ($_.Got -replace "`n","\n"), $_.Want }

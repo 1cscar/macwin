@@ -12,7 +12,7 @@ use std::time::Duration;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Input::Ime::ImmGetDefaultIMEWnd;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyboardLayout, GetKeyboardLayoutList, SendInput, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
+    GetKeyboardLayout, GetKeyboardLayoutList, SendInput, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
     MapVirtualKeyW, MAPVK_VK_TO_VSC, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -164,6 +164,11 @@ fn is_chinese(l: HKL) -> bool {
     l.0 as usize & 0x3FF == LANG_CHINESE
 }
 
+/// Traditional Chinese (Taiwan) input methods, whose Ctrl keys type punctuation.
+fn is_bopomofo_family(l: HKL) -> bool {
+    l.0 as usize & 0xFFFF == 0x0404
+}
+
 /// A window on a plain English keyboard has no Chinese mode to switch on:
 /// give it the Chinese input method first.
 fn to_chinese_layout(hwnd: HWND) -> bool {
@@ -205,25 +210,96 @@ fn tap(vks: &[u16]) {
     }
 }
 
-/// Shift+punctuation as typed on a Mac: in Chinese mode Shift+, . / ; 1 give
-/// ，。？：！ (Microsoft Bopomofo has them on Ctrl / Ctrl+Shift instead).
-/// The physical Shift (`shift`) is down and goes back down afterwards.
-pub fn type_punctuation(vk: u16, shift: u16) {
+/// A key press that may stand for Chinese punctuation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PunctKey {
+    pub vk: u16,
+    /// The physical Shift key that is down.
+    pub shift: Option<u16>,
+    pub option: bool,
+}
+
+/// How to get a punctuation mark out of Microsoft Bopomofo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Punct {
+    /// Ctrl+key: becomes part of the text being composed.
+    Ctrl(u16),
+    CtrlShift(u16),
+    /// No key for it: typed as text (ends the composition).
+    Char(char),
+}
+
+/// Punctuation of the Mac's Zhuyin keyboard.
+pub fn mac_punctuation(vk: u16, shift: bool, option: bool) -> Option<Punct> {
+    use Punct::*;
+    Some(match (vk, shift, option) {
+        (0xBC, true, false) => Ctrl(0xBC),      // ，
+        (0xBE, true, false) => Ctrl(0xBE),      // 。
+        (0xBF, true, false) => CtrlShift(0xBF), // ？
+        (0xBA, true, false) => CtrlShift(0xBA), // ：
+        (0x31, true, false) => CtrlShift(0x31), // ！
+        (0xDC, _, false) => Ctrl(0xDE),         // 、
+        (0xDE, false, false) => Ctrl(0xDE),     // 、
+        (0xDE, true, false) => Ctrl(0xBA),      // ；
+        (0xDB, false, false) => Char('「'),
+        (0xDD, false, false) => Char('」'),
+        (0xDB, true, false) => Char('『'),
+        (0xDD, true, false) => Char('』'),
+        (0x39, true, false) => Char('（'),
+        (0x30, true, false) => Char('）'),
+        (0xBC, true, true) => Char('《'),
+        (0xBE, true, true) => Char('》'),
+        _ => return None,
+    })
+}
+
+fn text(c: char) -> Vec<INPUT> {
+    let mut out = Vec::new();
+    for unit in c.encode_utf16(&mut [0; 2]) {
+        for flags in [KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP] {
+            let mut i = key(0, false);
+            i.Anonymous.ki = KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: *unit, dwFlags: flags, time: 0, dwExtraInfo: INJECT_TAG };
+            out.push(i);
+        }
+    }
+    out
+}
+
+/// Type `k` as Chinese punctuation in Chinese mode, else as what it normally is
+/// (`symbol` for an Option combination). Held Shift goes back down afterwards.
+pub fn type_punctuation(k: PunctKey, symbol: Option<char>) {
     const CTRL: u16 = 0xA2;
     const MASK: u16 = 0xE8; // keeps the IME from taking the lifted Shift as a tap
+    let tap = |v: u16| [key(v, false), key(v, true)];
     let hwnd = focus_window();
-    let chinese = is_chinese(layout_of(hwnd)) && read_language(hwnd) == Some(ImeLanguage::Chinese);
-    let seq: Vec<INPUT> = if !chinese {
-        vec![key(vk, false), key(vk, true)]
-    } else if matches!(vk, 0xBC | 0xBE) {
-        vec![
-            key(MASK, false), key(MASK, true), key(shift, true),
-            key(CTRL, false), key(vk, false), key(vk, true), key(CTRL, true),
-            key(shift, false), key(MASK, false), key(MASK, true),
-        ]
-    } else {
-        vec![key(CTRL, false), key(vk, false), key(vk, true), key(CTRL, true)]
-    };
+    let chinese = is_bopomofo_family(layout_of(hwnd)) && read_language(hwnd) == Some(ImeLanguage::Chinese);
+    let mark = mac_punctuation(k.vk, k.shift.is_some(), k.option).filter(|_| chinese);
+    let mut seq: Vec<INPUT> = Vec::new();
+    match (mark, symbol) {
+        (Some(Punct::Char(c)), _) | (None, Some(c)) => {
+            seq.extend(tap(MASK));
+            seq.extend(text(c));
+        }
+        (None, None) => seq.extend(tap(k.vk)),
+        (Some(Punct::Ctrl(v)), _) => {
+            if let Some(s) = k.shift {
+                seq.extend(tap(MASK));
+                seq.push(key(s, true));
+            }
+            seq.push(key(CTRL, false));
+            seq.extend(tap(v));
+            seq.push(key(CTRL, true));
+            if let Some(s) = k.shift {
+                seq.push(key(s, false));
+                seq.extend(tap(MASK));
+            }
+        }
+        (Some(Punct::CtrlShift(v)), _) => {
+            seq.push(key(CTRL, false));
+            seq.extend(tap(v));
+            seq.push(key(CTRL, true));
+        }
+    }
     unsafe {
         SendInput(&seq, std::mem::size_of::<INPUT>() as i32);
     }

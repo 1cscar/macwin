@@ -48,7 +48,7 @@ pub struct EngineConfig {
     /// Remote-control tools that type through SendInput. While one of them runs,
     /// keys injected by other programs count as a Mac's keyboard.
     pub remote_apps: Vec<String>,
-    /// Shift+, . / ; 1 type ，。？：！ in Chinese mode, as on a Mac.
+    /// Chinese punctuation on the same keys as on a Mac (Shift+, = ， · \\ = 、 · [ = 「 …).
     pub mac_punctuation: bool,
     /// Caps Lock: tap = switch Chinese/English, hold = Caps Lock.
     pub caps_lock_switch: bool,
@@ -260,6 +260,11 @@ const OPTION_LAYER: &[(u16, char, char)] = &[
     (0xBA, '…', 'Ú'), (0xDE, 'æ', 'Æ'), (0xBC, '≤', '¯'), (0xBE, '≥', '˘'), (0xBF, '÷', '¿'),
     (0xC0, '`', '`'),
 ];
+
+/// The character Option (+Shift) types with this key.
+pub fn option_symbol(vk: u16, shift: bool) -> Option<char> {
+    OPTION_LAYER.iter().find(|l| l.0 == vk).map(|l| if shift { l.2 } else { l.1 })
+}
 
 /// Engine settings pre-processed for the hook (no string work on the hot path).
 #[derive(Debug, Clone)]

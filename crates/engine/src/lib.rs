@@ -122,7 +122,7 @@ struct Shared {
 /// Work for the IME thread.
 enum ImeCmd {
     Toggle,
-    Punctuation(u16, u16),
+    Punctuation(macwin_ime::PunctKey),
     /// Re-apply the remembered language of this app (per-app state).
     Restore(String),
     Config(macwin_ime::ImeConfig),
@@ -429,7 +429,7 @@ fn run_action(sh: &Shared, a: Action) {
     match a {
         Action::ToggleEnabled => {}
         Action::ToggleIme => sh.ime(ImeCmd::Toggle),
-        Action::Punctuation(vk, shift) => sh.ime(ImeCmd::Punctuation(vk, shift)),
+        Action::Punctuation(key) => sh.ime(ImeCmd::Punctuation(key)),
         Action::Capture(mode, clip) => sh.post(Cmd::Capture(mode, clip, 0)),
         Action::CaptureBar => sh.post(Cmd::Event(EngineEvent::CaptureBar)),
         Action::Minimize => unsafe {
@@ -571,8 +571,9 @@ fn ime_main(rx: mpsc::Receiver<ImeCmd>, cfg: macwin_ime::ImeConfig) {
                 caret::show_badge(if lang == ImeLanguage::Chinese { "注" } else { "A" });
                 Some(lang)
             }
-            ImeCmd::Punctuation(vk, shift) => {
-                macwin_ime::type_punctuation(vk, shift);
+            ImeCmd::Punctuation(key) => {
+                let symbol = key.option.then(|| config::option_symbol(key.vk, key.shift.is_some())).flatten();
+                macwin_ime::type_punctuation(key, symbol);
                 continue;
             }
             ImeCmd::Restore(app) => ime.restore(&app),

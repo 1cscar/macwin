@@ -12,6 +12,7 @@
 
 use crate::config::{AppClass, Compiled, ModKey};
 use crate::keys::*;
+use macwin_ime::PunctKey;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,8 +30,8 @@ pub enum Out {
 pub enum Action {
     ToggleEnabled,
     ToggleIme,
-    /// Shift+punctuation (vk, held Shift vk): ，。？：！ when the IME is in Chinese mode.
-    Punctuation(u16, u16),
+    /// A key that types Chinese punctuation in Chinese mode, and itself otherwise.
+    Punctuation(PunctKey),
     /// Screenshot; `true` = clipboard only.
     Capture(macwin_screenshot::CaptureMode, bool),
     /// Cmd+Shift+5: screenshot / recording toolbar (or stop recording).
@@ -123,6 +124,8 @@ pub struct Machine {
     caps: Option<CapsPress>,
     /// Time of the latest Caps Lock event.
     caps_seen: Option<u32>,
+    /// Time of the latest remote Caps Lock press that counted.
+    caps_remote: Option<u32>,
     /// Mouse buttons currently pressed as Ctrl+click (Cmd+click).
     ctrl_click: [bool; 3],
     /// Source of the latest event (see `Ctx::remote`).
@@ -132,6 +135,10 @@ pub struct Machine {
 /// Caps Lock events closer together than this are one press: worn switches
 /// bounce, and remote tools may send a press twice.
 const CAPS_BOUNCE_MS: u32 = 60;
+
+/// Over a remote connection one click can arrive as press and release, or as a
+/// press for each of the two: everything this soon after a press belongs to it.
+const CAPS_REMOTE_CLICK_MS: u32 = 400;
 
 /// What Windows gets when a role key is replayed: Command is always Alt and
 /// Option always Win, so ⌘Tab switches apps on an Apple layout as well.
@@ -161,6 +168,7 @@ impl Machine {
             opt: Role::Idle,
             caps: None,
             caps_seen: None,
+            caps_remote: None,
             ctrl_click: [false; 3],
             remote: false,
         }
@@ -292,6 +300,43 @@ impl Machine {
         self.caps_seen.replace(time).is_some_and(|t| time.wrapping_sub(t) < CAPS_BOUNCE_MS)
     }
 
+    /// Is a remote Caps Lock event the start of a new click?
+    fn remote_click(&mut self, time: u32) -> bool {
+        let new = self.caps_remote.is_none_or(|t| time.wrapping_sub(t) >= CAPS_REMOTE_CLICK_MS);
+        if new {
+            self.caps_remote = Some(time);
+        }
+        new
+    }
+
+    /// Caps Lock from a tool that does not report holding: switch, or end Caps Lock.
+    fn remote_caps(&mut self, ctx: Ctx) -> Decision {
+        if !self.remote_click(ctx.time) {
+            Decision::block()
+        } else if ctx.caps_on {
+            Decision::inject(caps_tap())
+        } else {
+            Decision::action(Action::ToggleIme)
+        }
+    }
+
+    /// The key as Chinese punctuation, if it can be that right now.
+    fn punctuation(&self, vk: u16, ctx: Ctx) -> Option<PunctKey> {
+        if !ctx.active || !self.cfg.mac_punctuation || ctx.caps_on || self.cmd != Role::Idle {
+            return None;
+        }
+        let shift = [VK_LSHIFT, VK_RSHIFT].into_iter().find(|&s| self.phys[s as usize]);
+        let option = matches!(self.opt, Role::Held { .. });
+        if (self.opt != Role::Idle && !option) || self.passthrough_mods() & !m::SHIFT != 0 {
+            return None;
+        }
+        // ⌥⇧, falls back to the Option symbol, so those must be on.
+        if option && !self.cfg.opt_chars.contains_key(&(vk, shift.is_some())) {
+            return None;
+        }
+        macwin_ime::mac_punctuation(vk, shift.is_some(), option).map(|_| PunctKey { vk, shift, option })
+    }
+
     fn mark_used(&mut self) {
         for w in [Which::Cmd, Which::Opt] {
             if let Role::Held { vk, .. } = *self.role_mut(w) {
@@ -323,12 +368,9 @@ impl Machine {
                 return Decision::action(Action::ToggleEnabled);
             }
         }
-        if ctx.active && self.cfg.mac_punctuation && matches!(vk, 0xBC | 0xBE | 0xBF | 0xBA | 0x31) {
-            let shift = [VK_LSHIFT, VK_RSHIFT].into_iter().find(|&s| self.phys[s as usize]);
-            if let (Some(shift), m::SHIFT, Role::Idle, Role::Idle) = (shift, self.phys_mods(), self.cmd, self.opt) {
-                self.swallow(vk);
-                return Decision::action(Action::Punctuation(vk, shift));
-            }
+        if let Some(key) = self.punctuation(vk, ctx) {
+            self.swallow(vk);
+            return Decision::action(Action::Punctuation(key));
         }
         if self.swallow_up[vk as usize] && repeat {
             return Decision::block();
@@ -360,9 +402,10 @@ impl Machine {
         if vk == VK_CAPITAL && self.cfg.caps_lock_switch {
             let bounce = self.caps_bounced(ctx.time);
             if ctx.injected {
-                return if bounce { Decision::block() } else { caps_press(ctx) };
+                return self.remote_caps(ctx);
             }
-            if bounce && self.caps.is_none() {
+            let same_click = ctx.remote && !self.remote_click(ctx.time);
+            if (bounce || same_click) && self.caps.is_none() {
                 self.caps = Some(CapsPress { t0: ctx.time, done: true, toggled: false });
                 return Decision::block();
             }
@@ -402,6 +445,15 @@ impl Machine {
         if ctx.snip && vk == VK_SPACE && !cmd_on && !opt_on && phys == 0 {
             self.swallow(vk);
             return Decision::action(Action::SnipToggleWindow);
+        }
+
+        // Cmd+Shift+3/4/5 never leave a Mac (it takes its own screenshot), so a remote
+        // session also has Ctrl+Shift+3/4/5.
+        if ctx.remote && self.cfg.remote_mac && !cmd_on && !opt_on && phys == m::CTRL | m::SHIFT && matches!(vk, 0x33..=0x35) {
+            if let Some(&a) = self.cfg.actions.get(&Chord::new(m::CMD | m::SHIFT, vk)) {
+                self.swallow(vk);
+                return Decision::action(a);
+            }
         }
 
         // 6. No Mac role held: physical Ctrl keys (Ctrl+Space, Ctrl+A/E…, Ctrl+←/→).
@@ -562,11 +614,11 @@ impl Machine {
         }
 
         if vk == VK_CAPITAL {
-            let bounce = self.caps_bounced(ctx.time);
+            self.caps_bounced(ctx.time);
             if ctx.injected && ctx.active && self.cfg.caps_lock_switch {
                 // A browser on a Mac reports Caps Lock as "down" when the light goes on and
                 // "up" when it goes off: a late release is the next press.
-                return if bounce { Decision::block() } else { caps_press(ctx) };
+                return self.remote_caps(ctx);
             }
             if let Some(p) = self.caps.take() {
                 if !p.done && ctx.time.wrapping_sub(p.t0) >= self.cfg.tap_threshold_ms {
@@ -616,15 +668,6 @@ impl Machine {
             return Decision::inject(vec![Out::Down(VK_LCONTROL), Out::MouseDown(button)]);
         }
         Decision::pass()
-    }
-}
-
-/// One press from a tool that does not report holding: switch, or end Caps Lock.
-fn caps_press(ctx: Ctx) -> Decision {
-    if ctx.caps_on {
-        Decision::inject(caps_tap())
-    } else {
-        Decision::action(Action::ToggleIme)
     }
 }
 
@@ -682,18 +725,57 @@ mod tests {
         let toggle = || Decision::action(Action::ToggleIme);
         assert_eq!(mc.on_key(VK_CAPITAL, true, web(0)), toggle()); // light on
         assert_eq!(mc.on_key(VK_CAPITAL, false, web(5000)), toggle()); // light off
-        assert_eq!(mc.on_key(VK_CAPITAL, true, web(5200)), toggle());
-        assert_eq!(mc.on_key(VK_CAPITAL, false, web(5400)), toggle());
+        assert_eq!(mc.on_key(VK_CAPITAL, true, web(5500)), toggle());
+        assert_eq!(mc.on_key(VK_CAPITAL, false, web(6000)), toggle());
         // On-screen keyboard: down and up together are one press.
         assert_eq!(mc.on_key(VK_CAPITAL, true, web(9000)), toggle());
         assert_eq!(mc.on_key(VK_CAPITAL, false, web(9001)), Decision::block());
     }
 
     #[test]
+    fn one_remote_click_switches_once() {
+        let toggle = || Decision::action(Action::ToggleIme);
+        // Press and release reported like an ordinary key.
+        let mut mc = machine();
+        let web = |t| Ctx { injected: true, ..remote(t) };
+        for t in [0, 1000, 2000] {
+            assert_eq!(mc.on_key(VK_CAPITAL, true, web(t)), toggle());
+            assert_eq!(mc.on_key(VK_CAPITAL, false, web(t + 180)), Decision::block());
+        }
+        // A whole tap for the press and another for the release (virtual keyboard).
+        let mut mc = machine();
+        for t in [0, 1000, 2000] {
+            assert_eq!(mc.on_key(VK_CAPITAL, true, remote(t)), toggle());
+            assert_eq!(mc.on_key(VK_CAPITAL, false, remote(t)), Decision::block());
+            assert_eq!(mc.on_key(VK_CAPITAL, true, remote(t + 150)), Decision::block());
+            assert_eq!(mc.on_key(VK_CAPITAL, false, remote(t + 150)), Decision::block());
+        }
+    }
+
+    #[test]
+    fn remote_session_has_ctrl_shift_captures() {
+        use macwin_screenshot::CaptureMode;
+        let mut mc = Machine::new(Arc::new(Compiled::from_config(&EngineConfig::default()).0.with_capture_hotkeys(true)));
+        mc.on_key(VK_LCONTROL, true, remote(0));
+        mc.on_key(VK_LSHIFT, true, remote(1));
+        for (vk, want) in [
+            (0x33, Action::Capture(CaptureMode::Fullscreen, false)),
+            (0x34, Action::Capture(CaptureMode::Region, false)),
+            (0x35, Action::CaptureBar),
+        ] {
+            assert_eq!(mc.on_key(vk, true, remote(2)).action, Some(want));
+            assert_eq!(mc.on_key(vk, false, remote(3)), Decision::block());
+        }
+        // The local keyboard keeps Windows' Ctrl+Shift+4.
+        assert!(mc.on_key(0x34, true, ctx(4)).pass);
+    }
+
+    #[test]
     fn shift_punctuation_goes_to_the_ime_thread() {
         let mut mc = machine();
         mc.on_key(VK_LSHIFT, true, ctx(0));
-        let want = || Decision::action(Action::Punctuation(0xBC, VK_LSHIFT));
+        let key = |vk, shift, option| Decision::action(Action::Punctuation(PunctKey { vk, shift, option }));
+        let want = || key(0xBC, Some(VK_LSHIFT), false);
         assert_eq!(mc.on_key(0xBC, true, ctx(1)), want());
         assert_eq!(mc.on_key(0xBC, true, ctx(500)), want()); // auto-repeat
         assert_eq!(mc.on_key(0xBC, false, ctx(510)), Decision::block());
@@ -704,6 +786,18 @@ mod tests {
         mc.on_key(VK_LSHIFT, true, ctx(550));
         mc.on_key(VK_LCONTROL, true, ctx(560));
         assert!(mc.on_key(0xBC, true, ctx(570)).pass);
+        mc.on_key(0xBC, false, ctx(571));
+        mc.on_key(VK_LCONTROL, false, ctx(572));
+        // ⌥⇧, = 《
+        mc.on_key(VK_LWIN, true, ctx(580));
+        assert_eq!(mc.on_key(0xBC, true, ctx(581)).action, key(0xBC, Some(VK_LSHIFT), true).action);
+        mc.on_key(0xBC, false, ctx(582));
+        mc.on_key(VK_LWIN, false, ctx(583));
+        mc.on_key(VK_LSHIFT, false, ctx(584));
+        // 、 needs no Shift; with Caps Lock on everything is English.
+        assert_eq!(mc.on_key(0xDC, true, ctx(590)), key(0xDC, None, false));
+        mc.on_key(0xDC, false, ctx(591));
+        assert!(mc.on_key(0xDC, true, Ctx { caps_on: true, ..ctx(600) }).pass);
     }
 
     #[test]

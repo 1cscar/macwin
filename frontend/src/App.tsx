@@ -319,7 +319,7 @@ function Keys({ config, setEngine }: { config: Config; setEngine: <K extends key
       <Card title="修飾鍵位置">
         <Select label="Command 鍵" hint="PC 鍵盤選 Alt；Apple 鍵盤選 Win" value={e.cmd_key} options={MODKEY_OPTS} onChange={(v) => setEngine("cmd_key", v)} />
         <Select label="Option 鍵" hint="PC 鍵盤選 Win；Apple 鍵盤選 Alt" value={e.option_key} options={MODKEY_OPTS} onChange={(v) => setEngine("option_key", v)} />
-        <Toggle label="從 Mac 遠端控制時自動對應 ⌘ 與 ⌥" hint="支援網易 UU 遠端、TailRemote、Chrome 遠端桌面。遠端的 ⌘／⌥ 直接照 Mac 的位置使用，上面的本機鍵盤設定不受影響" checked={e.remote_mac} onChange={(v) => setEngine("remote_mac", v)} />
+        <Toggle label="從 Mac 遠端控制時自動對應 ⌘ 與 ⌥" hint="支援網易 UU 遠端、TailRemote、Chrome 遠端桌面。遠端的 ⌘／⌥ 直接照 Mac 的位置使用，上面的本機鍵盤設定不受影響。⌘⇧3／4／5 會被 Mac 自己攔走，遠端請改按 ⌃⇧3／4／5 截圖、錄影" checked={e.remote_mac} onChange={(v) => setEngine("remote_mac", v)} />
         <label className="row">
           <div>
             <div className="row-label">一鍵開關</div>
@@ -452,7 +452,7 @@ function Ime({ config, edit, setEngine }: { config: Config; edit: (fn: (c: Confi
         <Toggle label="每個 App 各自記住中英狀態" checked={config.ime.per_app_state} onChange={(v) => edit((c) => ({ ...c, ime: { ...c.ime, per_app_state: v } }))} />
       </Card>
       <Card title="中文標點">
-        <Toggle label="Shift 加標點鍵輸入全形標點" hint="中文模式下 Shift + ,  .  /  ;  1 直接輸入 ，。？：！（同 Mac 注音）；英文模式不受影響" checked={config.engine.mac_punctuation} onChange={(v) => edit((c) => ({ ...c, engine: { ...c.engine, mac_punctuation: v } }))} />
+        <Toggle label="使用 Mac 注音的標點鍵位" hint="中文模式下：Shift + ,  .  /  ;  1 = ，。？：！ ｜ \ 或 ' = 、 ｜ [ ] = 「」 ｜ Shift + [ ] = 『』 ｜ Shift + ' = ； ｜ Shift + 9 0 = （） ｜ Option + Shift + , . = 《》。英文模式不受影響" checked={config.engine.mac_punctuation} onChange={(v) => edit((c) => ({ ...c, engine: { ...c.engine, mac_punctuation: v } }))} />
       </Card>
       <Card title="畫面提示">
         <Toggle label="切換時在游標旁顯示「注 / A」" checked={config.osd.enabled} onChange={(v) => edit((c) => ({ ...c, osd: { ...c.osd, enabled: v } }))} />
