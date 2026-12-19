@@ -76,11 +76,13 @@ pub struct Ctx {
     pub app: AppClass,
     /// The native snipping overlay we opened is up.
     pub snip: bool,
+    /// Input comes from a remote-control tool (Mac on the other end).
+    pub remote: bool,
 }
 
 impl Default for Ctx {
     fn default() -> Self {
-        Self { time: 0, active: true, caps_on: false, app: AppClass::Default, snip: false }
+        Self { time: 0, active: true, caps_on: false, app: AppClass::Default, snip: false, remote: false }
     }
 }
 
@@ -89,8 +91,8 @@ enum Role {
     Idle,
     /// Pressed, swallowed, Windows has not seen it.
     Held { vk: u16, used: bool },
-    /// Replayed to Windows; it is down there too.
-    Flushed { vk: u16 },
+    /// Replayed to Windows as `out`, which is down there too.
+    Flushed { vk: u16, out: u16 },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -117,6 +119,18 @@ pub struct Machine {
     caps: Option<CapsPress>,
     /// Mouse buttons currently pressed as Ctrl+click (Cmd+click).
     ctrl_click: [bool; 3],
+    /// Source of the latest event (see `Ctx::remote`).
+    remote: bool,
+}
+
+/// What Windows gets when a role key is replayed: Command is always Alt and
+/// Option always Win, so ⌘Tab switches apps on an Apple layout as well.
+fn replay_vk(w: Which, vk: u16) -> u16 {
+    match w {
+        Which::Cmd if !is_alt(vk) => VK_LMENU,
+        Which::Opt if !is_win(vk) => VK_LWIN,
+        _ => vk,
+    }
 }
 
 fn key_matches(k: ModKey, vk: u16) -> bool {
@@ -137,6 +151,7 @@ impl Machine {
             opt: Role::Idle,
             caps: None,
             ctrl_click: [false; 3],
+            remote: false,
         }
     }
 
@@ -144,10 +159,40 @@ impl Machine {
         self.cfg = cfg;
     }
 
+    /// Physical keys acting as (Command, Option) for the current source.
+    fn role_keys(&self) -> (ModKey, ModKey) {
+        if self.remote && self.cfg.remote_mac {
+            (ModKey::Win, ModKey::Alt)
+        } else {
+            (self.cfg.cmd_key, self.cfg.option_key)
+        }
+    }
+
+    /// The input source changed: re-read ⌘/⌥ that are held but not yet acted on.
+    fn set_source(&mut self, remote: bool) {
+        if self.remote == remote {
+            return;
+        }
+        self.remote = remote;
+        let held = [std::mem::replace(&mut self.cmd, Role::Idle), std::mem::replace(&mut self.opt, Role::Idle)];
+        for (w, r) in [Which::Cmd, Which::Opt].into_iter().zip(held) {
+            match r {
+                Role::Held { vk, used } => match self.role_of(vk) {
+                    Some(n) => *self.role_mut(n) = Role::Held { vk, used },
+                    // Not a role any more: Windows never saw it go down.
+                    None => self.swallow_up[vk as usize] = true,
+                },
+                Role::Flushed { .. } => *self.role_mut(w) = r,
+                Role::Idle => {}
+            }
+        }
+    }
+
     fn role_of(&self, vk: u16) -> Option<Which> {
-        if key_matches(self.cfg.cmd_key, vk) {
+        let (cmd, opt) = self.role_keys();
+        if key_matches(cmd, vk) {
             Some(Which::Cmd)
-        } else if key_matches(self.cfg.option_key, vk) {
+        } else if key_matches(opt, vk) {
             Some(Which::Opt)
         } else {
             None
@@ -187,7 +232,8 @@ impl Machine {
     /// (excludes deferred/flushed role keys).
     fn passthrough_mods(&self) -> u8 {
         let mut b = self.phys_mods();
-        let roles = [self.cfg.cmd_key, self.cfg.option_key];
+        let (cmd, opt) = self.role_keys();
+        let roles = [cmd, opt];
         if roles.contains(&ModKey::Alt) {
             b &= !m::ALT;
         }
@@ -212,6 +258,7 @@ impl Machine {
     pub fn on_key(&mut self, vk: u16, is_down: bool, ctx: Ctx) -> Decision {
         let vk = vk & 0xFF;
         let i = vk as usize;
+        self.set_source(ctx.remote);
         if is_down {
             let repeat = self.phys[i];
             self.phys[i] = true;
@@ -274,6 +321,7 @@ impl Machine {
                     }
                     Decision::block()
                 }
+                Role::Flushed { vk: held, out } if held == vk && out != vk => Decision::block(),
                 Role::Flushed { .. } => Decision::pass(),
             };
         }
@@ -378,8 +426,9 @@ impl Machine {
         let mut out = Vec::new();
         for w in [Which::Cmd, Which::Opt] {
             if let Role::Held { vk: rvk, .. } = *self.role_mut(w) {
-                out.push(Out::Down(rvk));
-                *self.role_mut(w) = Role::Flushed { vk: rvk };
+                let rout = replay_vk(w, rvk);
+                out.push(Out::Down(rout));
+                *self.role_mut(w) = Role::Flushed { vk: rvk, out: rout };
             }
         }
         if out.is_empty() {
@@ -392,7 +441,7 @@ impl Machine {
     fn flushed(&self) -> Vec<u16> {
         [self.cmd, self.opt]
             .iter()
-            .filter_map(|r| if let Role::Flushed { vk } = r { Some(*vk) } else { None })
+            .filter_map(|r| if let Role::Flushed { out, .. } = r { Some(*out) } else { None })
             .collect()
     }
 
@@ -451,21 +500,22 @@ impl Machine {
             return Decision::block();
         }
 
-        if let Some(w) = self.role_of(vk) {
+        // Whichever role this key took when it went down (the source may have changed since).
+        for w in [Which::Cmd, Which::Opt] {
             match *self.role_mut(w) {
                 Role::Held { vk: held, used } if held == vk => {
                     *self.role_mut(w) = Role::Idle;
-                    if !used && is_win(vk) {
+                    if !used && is_win(vk) && w == Which::Opt {
                         // Lone Option(Win) tap keeps opening Start.
                         return Decision::inject(vec![Out::Down(vk), Out::Up(vk)]);
                     }
                     return Decision::block();
                 }
-                Role::Flushed { vk: held } if held == vk => {
+                Role::Flushed { vk: held, out } if held == vk => {
                     *self.role_mut(w) = Role::Idle;
-                    return Decision::pass();
+                    return if out == vk { Decision::pass() } else { Decision::inject(vec![Out::Up(out)]) };
                 }
-                _ => return Decision::pass(),
+                _ => {}
             }
         }
 
@@ -485,15 +535,23 @@ impl Machine {
     /// them as down, which shell shortcuts (Win+S, Win+PrintScreen…) see — so
     /// the runtime lifts them before injecting anything.
     pub fn held_roles(&self) -> Vec<u16> {
+        let shown = self.flushed();
         [self.cmd, self.opt]
             .iter()
-            .filter_map(|r| if let Role::Held { vk, .. } = r { Some(*vk) } else { None })
+            .filter_map(|r| match *r {
+                Role::Held { vk, .. } => Some(vk),
+                // Replayed as another key: the physical one is still hidden.
+                Role::Flushed { vk, out } if out != vk => Some(vk),
+                _ => None,
+            })
+            .filter(|vk| !shown.contains(vk))
             .collect()
     }
 
     /// Mouse buttons: Cmd+click → Ctrl+click (open in new tab, multi-select…).
     pub fn on_mouse(&mut self, button: u8, down: bool, ctx: Ctx) -> Decision {
         let b = button.min(2) as usize;
+        self.set_source(ctx.remote);
         if !down {
             if self.ctrl_click[b] {
                 self.ctrl_click[b] = false;
@@ -788,6 +846,63 @@ mod tests {
         let mut mc = Machine::new(Arc::new(Compiled::from_config(&c).0));
         mc.on_key(VK_LWIN, true, ctx(0));
         assert_eq!(mc.on_key(C, true, ctx(1)).inject, ctrl(C));
+    }
+
+    fn remote(time: u32) -> Ctx {
+        Ctx { time, remote: true, ..Default::default() }
+    }
+
+    #[test]
+    fn remote_mac_uses_win_as_cmd_next_to_a_local_pc_keyboard() {
+        let mut mc = machine();
+        mc.on_key(VK_LWIN, true, remote(0));
+        assert_eq!(mc.on_key(C, true, remote(1)).inject, ctrl(C));
+        assert_eq!(mc.on_key(C, false, remote(2)), Decision::block());
+        assert_eq!(mc.on_key(VK_LWIN, false, remote(3)), Decision::block());
+        // A lone ⌘ does nothing (no Start menu), as on a Mac.
+        mc.on_key(VK_LWIN, true, remote(4));
+        assert_eq!(mc.on_key(VK_LWIN, false, remote(5)), Decision::block());
+        // ⌥C
+        mc.on_key(VK_LMENU, true, remote(6));
+        assert_eq!(mc.on_key(C, true, remote(7)).inject, vec![Char('ç' as u16)]);
+        mc.on_key(C, false, remote(8));
+        mc.on_key(VK_LMENU, false, remote(9));
+        // The local keyboard keeps Alt = ⌘.
+        mc.on_key(VK_LMENU, true, ctx(10));
+        assert_eq!(mc.on_key(C, true, ctx(11)).inject, ctrl(C));
+    }
+
+    #[test]
+    fn remote_cmd_tab_is_alt_tab() {
+        let mut mc = machine();
+        mc.on_key(VK_LWIN, true, remote(0));
+        assert_eq!(mc.on_key(VK_TAB, true, remote(1)).inject, vec![Down(VK_LMENU), Down(VK_TAB)]);
+        // Win is hidden from apps but not from the shell: it must be lifted.
+        assert_eq!(mc.held_roles(), vec![VK_LWIN]);
+        assert!(mc.on_key(VK_TAB, false, remote(2)).pass);
+        assert!(mc.on_key(VK_TAB, true, remote(3)).pass);
+        assert!(mc.on_key(VK_TAB, false, remote(4)).pass);
+        assert_eq!(mc.on_key(VK_LWIN, false, remote(5)).inject, vec![Up(VK_LMENU)]);
+        assert!(mc.on_key(C, true, remote(6)).pass);
+    }
+
+    #[test]
+    fn held_cmd_is_reread_when_the_source_turns_out_remote() {
+        let mut mc = machine();
+        mc.on_key(VK_LWIN, true, ctx(0)); // still looked local: Option
+        assert_eq!(mc.on_key(C, true, remote(1)).inject, ctrl(C));
+        mc.on_key(C, false, remote(2));
+        // …and its release is recognised even if the source flips back.
+        assert_eq!(mc.on_key(VK_LWIN, false, ctx(3)), Decision::block());
+        assert!(mc.on_key(C, true, ctx(4)).pass);
+    }
+
+    #[test]
+    fn remote_mac_can_be_turned_off() {
+        let c = EngineConfig { remote_mac: false, ..Default::default() };
+        let mut mc = Machine::new(Arc::new(Compiled::from_config(&c).0));
+        mc.on_key(VK_LMENU, true, remote(0));
+        assert_eq!(mc.on_key(C, true, remote(1)).inject, ctrl(C));
     }
 
     #[test]

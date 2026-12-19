@@ -42,6 +42,9 @@ pub struct EngineConfig {
     pub cmd_key: ModKey,
     /// Physical key used as Option.
     pub option_key: ModKey,
+    /// Keys from a remote-control tool use the Mac layout (Win = ⌘, Alt = ⌥),
+    /// whatever the local keyboard is set to.
+    pub remote_mac: bool,
     /// Caps Lock: tap = switch Chinese/English, hold = Caps Lock.
     pub caps_lock_switch: bool,
     /// Caps Lock tap/hold threshold in milliseconds.
@@ -84,6 +87,7 @@ impl Default for EngineConfig {
             toggle_hotkey: "ctrl+alt+m".into(),
             cmd_key: ModKey::Alt,
             option_key: ModKey::Win,
+            remote_mac: true,
             caps_lock_switch: true,
             tap_threshold_ms: 300,
             remap_cmd_to_ctrl: true,
@@ -248,6 +252,7 @@ const OPTION_LAYER: &[(u16, char, char)] = &[
 pub struct Compiled {
     pub cmd_key: ModKey,
     pub option_key: ModKey,
+    pub remote_mac: bool,
     pub caps_lock_switch: bool,
     pub tap_threshold_ms: u32,
     pub hotkey: Option<Chord>,
@@ -409,6 +414,7 @@ impl Compiled {
             Compiled {
                 cmd_key: c.cmd_key,
                 option_key: c.option_key,
+                remote_mac: c.remote_mac,
                 caps_lock_switch: c.caps_lock_switch,
                 tap_threshold_ms: c.tap_threshold_ms.clamp(80, 2000),
                 hotkey,

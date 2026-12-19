@@ -357,6 +357,9 @@ fn main() {
         early_notices.push("未取得系統管理員權限，以一般權限執行（系統管理員視窗內的按鍵不會被映射）".into());
     }
     tauri::Builder::default()
+        // No Raw Input from the UI framework: Windows would skip our keyboard hook
+        // whenever a MacWin window is in front.
+        .device_event_filter(tauri::DeviceEventFilter::Always)
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
@@ -458,6 +461,9 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if matches!(event, WindowEvent::Focused(_)) {
+                macwin_engine::own_focus_changed();
+            }
             if window.label() == "main" {
                 // Closing the settings window keeps MacWin running in the tray.
                 if let WindowEvent::CloseRequested { api, .. } = event {

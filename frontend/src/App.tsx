@@ -9,6 +9,7 @@ type EngineConfig = {
   toggle_hotkey: string;
   cmd_key: ModKey;
   option_key: ModKey;
+  remote_mac: boolean;
   caps_lock_switch: boolean;
   tap_threshold_ms: number;
   remap_cmd_to_ctrl: boolean;
@@ -316,6 +317,7 @@ function Keys({ config, setEngine }: { config: Config; setEngine: <K extends key
       <Card title="修飾鍵位置">
         <Select label="Command 鍵" hint="PC 鍵盤選 Alt；Apple 鍵盤選 Win" value={e.cmd_key} options={MODKEY_OPTS} onChange={(v) => setEngine("cmd_key", v)} />
         <Select label="Option 鍵" hint="PC 鍵盤選 Win；Apple 鍵盤選 Alt" value={e.option_key} options={MODKEY_OPTS} onChange={(v) => setEngine("option_key", v)} />
+        <Toggle label="從 Mac 遠端控制時自動對應 ⌘ 與 ⌥" hint="支援網易 UU 遠端。遠端的 ⌘／⌥ 直接照 Mac 的位置使用，上面的本機鍵盤設定不受影響" checked={e.remote_mac} onChange={(v) => setEngine("remote_mac", v)} />
         <label className="row">
           <div>
             <div className="row-label">一鍵開關</div>

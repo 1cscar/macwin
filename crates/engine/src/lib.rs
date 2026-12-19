@@ -15,6 +15,7 @@
 pub mod config;
 pub mod keys;
 pub mod machine;
+mod source;
 
 pub use config::{AppClass, Config, EngineConfig, GeneralConfig, ModKey, Shortcut};
 pub use macwin_ime::{ImeConfig, ImeLanguage, ToggleMethod};
@@ -256,6 +257,7 @@ impl Engine {
             .spawn(move || hook_main(tx))
             .map_err(|e| e.to_string())?;
         rx.recv().map_err(|e| e.to_string())??;
+        source::start();
         Ok((Engine { shared }, warnings))
     }
 
@@ -405,6 +407,7 @@ fn hook_ctx(sh: &Shared, time: u32, enabled: bool) -> Ctx {
         caps_on: CAPS_ON.load(Ordering::Acquire),
         app: app_class_from(sh.app_class.load(Ordering::Relaxed)),
         snip: macwin_screenshot::native::active(),
+        remote: source::remote(),
     }
 }
 
@@ -692,6 +695,7 @@ unsafe extern "system" fn on_foreground(
     _: u32,
 ) {
     if let Some(sh) = SHARED.get() {
+        note_own_window(hwnd);
         sync_caps();
         let changed = update_foreground(hwnd, sh);
         if changed && sh.config.read().unwrap().ime.per_app_state {
@@ -701,8 +705,21 @@ unsafe extern "system" fn on_foreground(
     }
 }
 
+/// Call when one of this process's windows gains or loses focus, so Mac keys
+/// work inside it right away (foreground events for our own windows can go missing).
+pub fn own_focus_changed() {
+    unsafe { note_own_window(GetForegroundWindow()) };
+}
+
+unsafe fn note_own_window(hwnd: HWND) {
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    source::own_window_in_front(pid == std::process::id());
+}
+
 /// Exclusive/borderless full-screen D3D apps and presentation mode pause the engine.
 fn check_fullscreen(sh: &Shared) {
+    own_focus_changed();
     use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN};
     let exe = sh.foreground.lock().unwrap().clone();
     let on = sh.config.read().unwrap().engine.auto_disable_fullscreen

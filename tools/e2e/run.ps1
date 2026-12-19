@@ -7,6 +7,9 @@
 # MACWIN_TEST_INJECTED=1 makes the engine treat SendInput keys like real ones.
 # The test window runs from a renamed copy of powershell.exe so it is not
 # classified as a terminal (terminals get Ctrl+Shift+C/V).
+# -Remote: same checks with the Mac layout of a remote session (Win = Cmd, Alt =
+# Option); start MacWin with MACWIN_TEST_REMOTE=1 as well (0 pins it to local).
+param([switch]$Remote)
 $ErrorActionPreference = "Stop"
 $dir = $PSScriptRoot
 $out = Join-Path $dir "out.txt"
@@ -21,6 +24,7 @@ public static class K {
   [DllImport("user32.dll")] public static extern short GetKeyState(int vk);
   [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vk);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   static bool Ext(ushort vk) { return vk==0x25||vk==0x26||vk==0x27||vk==0x28||vk==0x24||vk==0x23||vk==0x2E||vk==0x5B||vk==0x5C; }
   public static void Key(ushort vk, bool up) { var i = new IN[1]; i[0].type=1; i[0].ki.vk=vk; i[0].ki.flags=(up?2u:0u)|(Ext(vk)?1u:0u); SendInput(1,i,40); }
@@ -29,15 +33,23 @@ public static class K {
 '@
 function Tap([int[]]$keys) { foreach ($k in $keys) { [K]::Key($k, $false); Start-Sleep -Milliseconds 15 }; [array]::Reverse($keys); foreach ($k in $keys) { [K]::Key($k, $true); Start-Sleep -Milliseconds 15 }; Start-Sleep -Milliseconds 120 }
 function Text($s) { [K]::Text($s); Start-Sleep -Milliseconds 150 }
-function CapsOn { Start-Sleep -Milliseconds 150; ([IO.File]::ReadAllText((Join-Path $dir "caps.txt"))).Trim() }
-function Box { Start-Sleep -Milliseconds 150; [IO.File]::ReadAllText($out) }
-$ALT=0xA4; $WIN=0x5B; $CTRL=0xA2; $SHIFT=0xA0
+function CapsOn { Start-Sleep -Milliseconds 150; (Read-Shared (Join-Path $dir "caps.txt")).Trim() }
+# The test window may be writing the file right now: share it, and retry.
+function Read-Shared($path) {
+  for ($i = 0; ; $i++) {
+    try { $f = [IO.File]::Open($path, "Open", "Read", "ReadWrite"); try { return (New-Object IO.StreamReader($f)).ReadToEnd() } finally { $f.Dispose() } }
+    catch { if ($i -ge 20) { throw }; Start-Sleep -Milliseconds 25 }
+  }
+}
+function Box { Start-Sleep -Milliseconds 150; Read-Shared $out }
+$ALT=0xA4; $WIN=0x5B; if ($Remote) { $ALT, $WIN = $WIN, $ALT }; $CTRL=0xA2; $SHIFT=0xA0
 $results = @()
 function Check($name, $got, $want) { $ok = $got -ceq $want; $script:results += [pscustomobject]@{ Test=$name; OK=$ok; Got=$got; Want=$want } }
 
 $exe = Join-Path $dir "e2ehost.exe"
 if (-not (Test-Path $exe)) { Copy-Item "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" $exe }
 $host_ = Start-Process $exe -ArgumentList "-NoProfile","-STA","-WindowStyle","Hidden","-File",(Join-Path $dir "host.ps1") -PassThru
+trap { Stop-Process -Id $host_.Id -ErrorAction SilentlyContinue; break }
 Start-Sleep 3
 $h = [K]::FindWindow([NullString]::Value, "MacWin E2E"); [K]::SetForegroundWindow($h) | Out-Null; Start-Sleep -Milliseconds 400
 Set-Content $out ""
@@ -86,6 +98,11 @@ Check "Caps hold → caps on" (CapsOn) "True"
 Tap @(0x14); Check "Caps tap → caps off" (CapsOn) "False"
 # put the language back (we toggled it twice net: tap, hold(toggle+revert) → one flip)
 Tap @($CTRL, 0x20); Start-Sleep -Milliseconds 300
+
+# 10b. Cmd+Tab switches to another window
+Tap @($ALT, 0x09); Start-Sleep -Milliseconds 500
+Check "Cmd+Tab switches window" ([string]([K]::GetForegroundWindow() -ne $h)) "True"
+[K]::SetForegroundWindow($h) | Out-Null; Start-Sleep -Milliseconds 400
 
 # 11. Cmd+Shift+4 → Windows' snipping overlay; Space → window mode; Esc closes
 $A = [System.Windows.Automation.AutomationElement]

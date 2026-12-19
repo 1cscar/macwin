@@ -12,6 +12,7 @@ enabled = true               # 全域開關狀態
 toggle_hotkey = "ctrl+alt+m" # 一鍵開關（實體按鍵）
 cmd_key = "alt"              # 當 Command 用的實體鍵：alt | win | none（Apple 鍵盤請設 win）
 option_key = "win"           # 當 Option 用的實體鍵：win | alt | none（Apple 鍵盤請設 alt）
+remote_mac = true            # 從 Mac 遠端控制（網易 UU 遠端）時，自動改用 Mac 配置（⌘=Win、⌥=Alt），本機鍵盤不受影響
 caps_lock_switch = true      # Caps Lock 按下立即切中英；長按改為大寫鎖定（同 macOS）
 tap_threshold_ms = 300       # 短按/長按判定（毫秒）
 remap_cmd_to_ctrl = true     # Cmd+<鍵> → Ctrl+<鍵>
