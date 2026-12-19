@@ -157,31 +157,20 @@ export default function App() {
     scroll.current?.scrollTo(0, 0);
   }, [page]);
 
-  const win = getCurrentWindow();
   const paused = status?.fullscreen ? "全螢幕，已暫停" : status?.excluded ? `${status.foreground} 已排除` : status && !status.enabled ? "已關閉" : "";
   const props = config && status && { config, status, edit, notice };
 
   return (
     <div className="app">
       <aside className="sidebar">
-        <div className="lights" data-tauri-drag-region>
-          <button className="red" aria-label="關閉" onClick={() => win.close()}>
-            <span>✕</span>
-          </button>
-          <button className="yellow" aria-label="最小化" onClick={() => win.minimize()}>
-            <span>−</span>
-          </button>
-          <button className="green" aria-label="放大" onClick={() => win.toggleMaximize()}>
-            <span>+</span>
-          </button>
-        </div>
+        <WindowButtons />
         <nav>
           {(Object.keys(PAGES) as Page[]).map((id) => {
             const p = PAGES[id];
             return (
-              <button key={id} className={`nav-item ${id === page ? "active" : ""}`} aria-current={id === page ? "page" : undefined} onClick={() => setPage(id)}>
+              <button key={id} className={`nav-item ${id === page ? "active" : ""} ${id === "about" ? "last" : ""}`} aria-current={id === page ? "page" : undefined} onClick={() => setPage(id)}>
                 <span className="tile" style={{ background: p.color }}>
-                  {p.icon === "注" ? "注" : <Icon name={p.icon as IconName} size={14} />}
+                  {p.icon === "注" ? "注" : <Icon name={p.icon as IconName} size={18} />}
                 </span>
                 {p.title}
                 {id === "about" && update && <span className="nav-dot" title="有新版本" />}
@@ -226,6 +215,51 @@ export default function App() {
           </div>
         )}
       </main>
+    </div>
+  );
+}
+
+/** Traffic lights that grow as the pointer gets close, like the Dock. */
+function WindowButtons() {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const REACH = 90;
+    const set = (e: MouseEvent | null) => {
+      for (const b of box.current?.querySelectorAll("button") ?? []) {
+        // offsetLeft ignores the scaling, so the buttons do not jitter.
+        const r = box.current!.getBoundingClientRect();
+        const d = e ? Math.hypot(e.clientX - r.left - b.offsetLeft - b.offsetWidth / 2, e.clientY - r.top - b.offsetTop - b.offsetHeight / 2) : REACH;
+        const near = Math.max(0, 1 - d / REACH);
+        b.style.transform = near ? `scale(${(1 + 0.75 * near).toFixed(3)})` : "";
+        b.firstElementChild!.toggleAttribute("data-near", d < 55);
+      }
+    };
+    const leave = () => set(null);
+    window.addEventListener("mousemove", set);
+    document.documentElement.addEventListener("mouseleave", leave);
+    return () => {
+      window.removeEventListener("mousemove", set);
+      document.documentElement.removeEventListener("mouseleave", leave);
+    };
+  }, []);
+  const win = getCurrentWindow();
+  return (
+    <div className="lights" ref={box} data-tauri-drag-region>
+      <button className="red" aria-label="關閉" title="關閉" onClick={() => win.close()}>
+        <svg viewBox="0 0 12 12">
+          <path d="M3.5 3.5l5 5M8.5 3.5l-5 5" />
+        </svg>
+      </button>
+      <button className="yellow" aria-label="縮小" title="縮小" onClick={() => win.minimize()}>
+        <svg viewBox="0 0 12 12">
+          <path d="M3 6h6" />
+        </svg>
+      </button>
+      <button className="green" aria-label="全視窗" title="全視窗" onClick={() => win.toggleMaximize()}>
+        <svg viewBox="0 0 12 12">
+          <path d="M6 3v6M3 6h6" />
+        </svg>
+      </button>
     </div>
   );
 }
@@ -414,7 +448,7 @@ function Input({ config, edit }: PageProps) {
 function Action({ icon, label, keys, rec, onClick }: { icon: IconName; label: string; keys?: string; rec?: boolean; onClick: () => void }) {
   return (
     <button className={`action ${rec ? "rec" : ""}`} onClick={onClick}>
-      <Icon name={icon} size={26} dot={rec} />
+      <Icon name={icon} size={34} dot={rec} />
       {label}
       {keys && <small>{keys}</small>}
     </button>
@@ -494,15 +528,21 @@ function Remote({ config, edit }: PageProps) {
       </Group>
       {e.remote_mac && (
         <>
-          <Group title="遠端截圖與錄影" note="要用 ⌘⇧3、4、5：Mac「系統設定 → 鍵盤 → 鍵盤快速鍵 → 截圖」取消勾選">
-            <Row label="全螢幕">
+          <Group title="瀏覽器遠端的替代鍵" note="⌘⇧3、4、5 會被 Mac 自己拿去截圖。想直接使用：Mac「系統設定 → 鍵盤 → 鍵盤快速鍵 → 截圖」取消勾選">
+            <Row label="截取全螢幕">
               <Keys k="⌃ ⇧ 3" />
             </Row>
-            <Row label="選取範圍">
+            <Row label="截取範圍">
               <Keys k="⌃ ⇧ 4" />
             </Row>
             <Row label="截圖與錄影工具列">
               <Keys k="⌃ ⇧ 5" />
+            </Row>
+            <Row label="切換程式">
+              <Keys k="⌥ Tab" />
+            </Row>
+            <Row label="搜尋">
+              <Keys k="⌥ 空白鍵" />
             </Row>
           </Group>
           <Group title="瀏覽器遠端軟體" note="UU 遠端會自動偵測，不用加入">

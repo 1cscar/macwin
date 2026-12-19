@@ -485,7 +485,12 @@ impl Machine {
 
         // 7. Command / Option combos.
         let roles = if cmd_on { m::CMD } else { 0 } | if opt_on { m::OPT } else { 0 };
-        let exact = Chord::new(roles | phys, vk);
+        let mut exact = Chord::new(roles | phys, vk);
+        let mac_client = ctx.remote && self.cfg.remote_mac;
+        if mac_client && exact == Chord::new(m::OPT, VK_SPACE) {
+            // ⌘Space opens the Mac's own Spotlight; ⌥Space is free.
+            exact = Chord::new(m::CMD, VK_SPACE);
+        }
         if let Some(&a) = self.cfg.actions.get(&exact) {
             self.swallow(vk);
             return Decision::action(a);
@@ -516,7 +521,8 @@ impl Machine {
         let mut out = Vec::new();
         for w in [Which::Cmd, Which::Opt] {
             if let Role::Held { vk: rvk, .. } = *self.role_mut(w) {
-                let rout = replay_vk(w, rvk);
+                // ⌘Tab never leaves a Mac either: remotely ⌥Tab switches apps too.
+                let rout = if mac_client && w == Which::Opt && vk == VK_TAB { VK_LMENU } else { replay_vk(w, rvk) };
                 out.push(Out::Down(rout));
                 *self.role_mut(w) = Role::Flushed { vk: rvk, out: rout };
             }
@@ -1084,6 +1090,22 @@ mod tests {
         assert!(mc.on_key(VK_TAB, false, remote(4)).pass);
         assert_eq!(mc.on_key(VK_LWIN, false, remote(5)).inject, vec![Up(VK_LMENU)]);
         assert!(mc.on_key(C, true, remote(6)).pass);
+    }
+
+    #[test]
+    fn remote_option_stands_in_for_keys_the_mac_keeps() {
+        let mut mc = machine();
+        mc.on_key(VK_LMENU, true, remote(0));
+        assert_eq!(mc.on_key(VK_TAB, true, remote(1)).inject, vec![Down(VK_LMENU), Down(VK_TAB)]);
+        assert!(mc.on_key(VK_TAB, false, remote(2)).pass);
+        assert!(mc.on_key(VK_LMENU, false, remote(3)).pass);
+        mc.on_key(VK_LMENU, true, remote(4));
+        assert_eq!(mc.on_key(VK_SPACE, true, remote(5)).inject, vec![Down(VK_LWIN), Down(0x53), Up(0x53), Up(VK_LWIN)]);
+        mc.on_key(VK_SPACE, false, remote(6));
+        assert_eq!(mc.on_key(VK_LMENU, false, remote(7)), Decision::block());
+        // The local Option key keeps its Windows meaning (Win+Tab).
+        mc.on_key(VK_LWIN, true, ctx(10));
+        assert_eq!(mc.on_key(VK_TAB, true, ctx(11)).inject, vec![Down(VK_LWIN), Down(VK_TAB)]);
     }
 
     #[test]

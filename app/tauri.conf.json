@@ -11,14 +11,14 @@
     "windows": [
       {
         "title": "MacWin",
-        "width": 860,
-        "height": 640,
+        "width": 980,
+        "height": 720,
         "center": true,
         "resizable": true,
         "label": "main",
         "visible": false,
-        "minWidth": 700,
-        "minHeight": 480,
+        "minWidth": 780,
+        "minHeight": 540,
         "decorations": false,
         "shadow": true
       }

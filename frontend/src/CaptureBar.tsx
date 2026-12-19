@@ -37,30 +37,30 @@ export default function CaptureBar() {
 
   const option = (k: "mic" | "system_audio" | "show_clicks", icon: IconName, label: string) => (
     <button className={`opt ${rec?.[k] ? "on" : ""}`} aria-pressed={!!rec?.[k]} aria-label={label} title={label} onClick={() => toggle(k)}>
-      <Icon name={icon} size={18} />
+      <Icon name={icon} size={23} />
     </button>
   );
 
   return (
     <div className="cbar" data-tauri-drag-region>
       <button className="close" aria-label="關閉" title="關閉" onClick={close}>
-        <Icon name="close" size={12} />
+        <Icon name="close" size={15} />
       </button>
       <button aria-label="截取全螢幕" title="截取全螢幕" onClick={() => shot("fullscreen")}>
-        <Icon name="screen" size={24} />
+        <Icon name="screen" size={30} />
       </button>
       <button aria-label="截取視窗" title="截取視窗" onClick={() => shot("window")}>
-        <Icon name="window" size={24} />
+        <Icon name="window" size={30} />
       </button>
       <button aria-label="截取範圍" title="截取範圍" onClick={() => shot("region")}>
-        <Icon name="region" size={24} />
+        <Icon name="region" size={30} />
       </button>
       <span className="sep" />
       <button aria-label="錄製螢幕" title="錄製螢幕" onClick={() => record(false)}>
-        <Icon name="screen" size={24} dot />
+        <Icon name="screen" size={30} dot />
       </button>
       <button aria-label="錄製範圍" title="錄製範圍" onClick={() => record(true)}>
-        <Icon name="region" size={24} dot />
+        <Icon name="region" size={30} dot />
       </button>
       <span className="sep" />
       {option("system_audio", "speaker", "系統聲音")}

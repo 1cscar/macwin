@@ -81,7 +81,7 @@ pub fn capture_bar(app: &AppHandle) {
         let _ = w.close();
         return;
     }
-    let (w, h) = (470.0, 58.0);
+    let (w, h) = (566.0, 68.0);
     let (x, y) = place(app, w, h, None, Some(60.0));
     if let Ok(win) = WebviewWindowBuilder::new(app, "capturebar", WebviewUrl::App("index.html#capturebar".into()))
         .title("MacWin 截圖與錄影")
@@ -108,7 +108,7 @@ fn close_window(app: &AppHandle, label: &str) {
 }
 
 fn open_pill(app: &AppHandle) {
-    let (w, h) = (136.0, 42.0);
+    let (w, h) = (164.0, 50.0);
     let (x, y) = place(app, w, h, Some(12.0), None);
     if let Ok(win) = WebviewWindowBuilder::new(app, "recbar", WebviewUrl::App("index.html#recbar".into()))
         .title("MacWin 錄影中")

@@ -129,7 +129,7 @@ export function FolderRow({ value, onChange, onError }: { value: string; onChang
   return (
     <Row label="存檔位置">
       <button className="folder" title={desktop ? "桌面" : value} onClick={pick}>
-        <Icon name="folder" size={15} />
+        <Icon name="folder" size={20} />
         <span>{name}</span>
       </button>
       <button className="btn" onClick={pick}>
