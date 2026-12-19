@@ -211,7 +211,7 @@ impl Config {
     pub fn to_toml(&self) -> Result<String, String> {
         let body = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
         Ok(format!(
-            "# MacWin 設定檔（TOML）— 由設定介面儲存，可直接手動編輯。\n# 完整註解版見 https://github.com/ 專案內 config.toml\n\n{body}"
+            "# MacWin 設定檔（TOML）— 由設定介面儲存，可直接手動編輯。\n# 完整註解版見 https://github.com/1cscar/macwin/blob/main/config.toml\n\n{body}"
         ))
     }
 

@@ -3,13 +3,15 @@
 > Command／Option 鍵位、Caps Lock 切中英、Mac 風格截圖與螢幕錄影。
 > 用 Rust + Tauri v2 打造，AGPL-3.0 開源。
 
+**MacWin** brings Mac keyboard habits to Windows: ⌘/⌥ layout, instant Caps Lock Chinese/English switching, Mac-style screenshots and screen recording, also when you control the PC remotely from a Mac. Windows 10/11, free and open source.
+
 ## 安裝
 
 1. 到 [Releases](../../releases/latest) 下載 **`MacWin_x.y.z_x64-setup.exe`**。
 2. 雙擊安裝。不需要系統管理員權限，會建立桌面與開始功能表捷徑，裝完就能用。
 3. MacWin 會常駐在系統匣（右下角）。關掉設定視窗不會結束程式，要結束請在系統匣圖示按右鍵 →「結束 MacWin」。
 
-新版本發布後，MacWin 會在啟動時提示，到「一般」頁按「下載並安裝」即可。更新檔都有簽章，MacWin 會先驗證簽章才安裝。
+新版本發布後，MacWin 會在啟動時提示，到「關於與更新」頁按「立即更新」即可。更新檔都有簽章，MacWin 會先驗證簽章才安裝。
 
 > 若 SmartScreen 或 Defender 跳出警告，請看下方的[防毒誤判說明](#防毒誤判說明)。
 
@@ -48,11 +50,11 @@
 | Cmd+Shift+4 → 空白鍵 → 左鍵 | 切成**視窗**模式，點一下擷取該視窗；再按空白鍵切回矩形，Esc 取消 |
 | Ctrl+Cmd+Shift+3 | 全螢幕只複製到剪貼簿，不存檔 |
 
-截好的圖跟 Mac 一樣放在**桌面**，檔名如 `截圖 2026-12-19 15.04.05.png`（可在「截圖」頁改存檔資料夾）。MacWin 會把 Windows 自動存到「圖片\螢幕擷取畫面」的檔案搬到桌面；若剪取工具沒開自動存檔，就改從剪貼簿存。剪取工具的通知仍會出現，點一下可標註。若想改用 MacWin 內建截圖（右下角縮圖、MacWin 標註工具），在「截圖」頁關閉「使用 Windows 原生截圖」。
+截好的圖跟 Mac 一樣放在**桌面**，檔名如 `截圖 2026-12-19 15.04.05.png`（可在「截圖」頁改存檔資料夾）。MacWin 會把 Windows 自動存到「圖片\螢幕擷取畫面」的檔案搬到桌面；若剪取工具沒開自動存檔，就改從剪貼簿存。剪取工具的通知仍會出現，點一下可標註。若想改用 MacWin 內建截圖（右下角縮圖、MacWin 標註工具），在「截圖」頁關閉「使用 Windows 截圖工具」。
 
 ### 錄影
 
-按 **Cmd+Shift+5** 叫出工具列，可以截圖、錄製整個螢幕或錄製選取範圍，也能勾選要不要錄系統聲音、麥克風、顯示滑鼠點擊。
+按 **Cmd+Shift+5** 叫出工具列，可以截圖、錄製整個螢幕或錄製選取範圍，也能選擇要不要錄系統聲音、麥克風、顯示滑鼠點擊。
 
 - 錄影中畫面上方有計時與「停止」按鈕。這個按鈕不會被錄進影片。
 - 停止方式：再按一次 Cmd+Shift+5、按停止按鈕，或點系統匣圖示。
@@ -130,7 +132,7 @@ frontend/         React 設定介面、標註編輯器、Cmd+Shift+5 工具列
 
 ### 發布新版本（維護者）
 
-1. 推一個 tag，例如 `git tag v0.2.0 && git push --tags`。[release workflow](.github/workflows/release.yml) 會：
+1. 推一個 tag，例如 `git tag v0.2.0 && git push origin v0.2.0`。[release workflow](.github/workflows/release.yml) 會：
    - 用 tag 的版本號建置 NSIS 安裝檔；
    - 產生更新檔簽章與 `latest.json`；
    - 發布 GitHub Release。

@@ -225,14 +225,17 @@ function WindowButtons() {
   useEffect(() => {
     const REACH = 90;
     const set = (e: MouseEvent | null) => {
+      let nearest = REACH;
       for (const b of box.current?.querySelectorAll("button") ?? []) {
         // offsetLeft ignores the scaling, so the buttons do not jitter.
         const r = box.current!.getBoundingClientRect();
         const d = e ? Math.hypot(e.clientX - r.left - b.offsetLeft - b.offsetWidth / 2, e.clientY - r.top - b.offsetTop - b.offsetHeight / 2) : REACH;
         const near = Math.max(0, 1 - d / REACH);
         b.style.transform = near ? `scale(${(1 + 0.75 * near).toFixed(3)})` : "";
-        b.firstElementChild!.toggleAttribute("data-near", d < 55);
+        nearest = Math.min(nearest, d);
       }
+      // The symbols show on all three together, as on a Mac.
+      box.current?.toggleAttribute("data-near", nearest < 45);
     };
     const leave = () => set(null);
     window.addEventListener("mousemove", set);
@@ -247,17 +250,17 @@ function WindowButtons() {
     <div className="lights" ref={box} data-tauri-drag-region>
       <button className="red" aria-label="關閉" title="關閉" onClick={() => win.close()}>
         <svg viewBox="0 0 12 12">
-          <path d="M3.5 3.5l5 5M8.5 3.5l-5 5" />
+          <path d="M3.6 3.6l4.8 4.8M8.4 3.6l-4.8 4.8" />
         </svg>
       </button>
       <button className="yellow" aria-label="縮小" title="縮小" onClick={() => win.minimize()}>
         <svg viewBox="0 0 12 12">
-          <path d="M3 6h6" />
+          <path d="M2.9 6h6.2" />
         </svg>
       </button>
       <button className="green" aria-label="全視窗" title="全視窗" onClick={() => win.toggleMaximize()}>
         <svg viewBox="0 0 12 12">
-          <path d="M6 3v6M3 6h6" />
+          <path d="M3.1 3.1h4.7L3.1 7.8zM8.9 8.9H4.2L8.9 4.2z" />
         </svg>
       </button>
     </div>

@@ -55,11 +55,14 @@ button { border: 0; background: none; cursor: default; }
 /* ── Window ── */
 .app { display: flex; height: 100vh; background: var(--bg); }
 .sidebar { width: 240px; flex-shrink: 0; background: var(--side); border-right: 1px solid var(--line); padding: 0 12px 14px; display: flex; flex-direction: column; }
-.lights { height: 62px; flex-shrink: 0; display: flex; align-items: center; gap: 13px; padding-left: 12px; }
+.lights { height: 62px; flex-shrink: 0; display: flex; align-items: center; gap: 16px; padding-left: 12px; }
 .lights button { width: 16px; height: 16px; border-radius: 50%; border: 0.5px solid rgba(0, 0, 0, 0.14); position: relative; display: grid; place-items: center; transition: transform 0.12s ease-out; }
 .lights button::before { content: ""; position: absolute; inset: -7px -5px; }
-.lights svg { width: 100%; height: 100%; fill: none; stroke: rgba(0, 0, 0, 0.6); stroke-width: 1.2; stroke-linecap: round; opacity: 0; transition: opacity 0.12s; }
-.lights svg[data-near] { opacity: 1; }
+.lights svg { width: 100%; height: 100%; fill: none; stroke-width: 1.8; stroke-linecap: round; opacity: 0; transition: opacity 0.12s; }
+.lights[data-near] svg { opacity: 1; }
+.lights .red svg { stroke: #8f0d08; }
+.lights .yellow svg { stroke: #995700; }
+.lights .green svg { fill: #0b650d; }
 .lights .red { background: #ff5f57; }
 .lights .yellow { background: #febc2e; }
 .lights .green { background: #28c840; }
