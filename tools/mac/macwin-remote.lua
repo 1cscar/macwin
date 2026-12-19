@@ -1,4 +1,5 @@
--- 只有瀏覽器最前面的分頁是這些網址時才作用（其他網頁、其他 App 都照 Mac 原本的方式）。
+-- 只有瀏覽器最前面的分頁是這些網址，或從這些網址加到 Dock 的 App 在最前面時才作用
+-- （其他網頁、其他 App 都照 Mac 原本的方式）。
 -- 填 TailRemote 的網址，可以放好幾個，用逗號分開。
 local LINKS = {
   "https://my-pc.example.ts.net",
@@ -26,7 +27,15 @@ local BROWSERS = {
   ["com.apple.SafariTechnologyPreview"] = SAFARI,
 }
 
-local M = { paused = false, remote = false, held = {}, seen = {} }
+-- Web apps: Safari's "Add to Dock" and the ones Chrome / Edge / Brave install.
+local WEB_APPS = {
+  "com.apple.Safari.WebApp",
+  "com.google.Chrome.app.",
+  "com.microsoft.edgemac.app.",
+  "com.brave.Browser.app.",
+}
+
+local M = { webApps = {}, paused = false, remote = false, held = {}, seen = {} }
 MacWinRemote = M -- a global, or Lua would garbage-collect the tap
 
 local types = hs.eventtap.event.types
@@ -59,10 +68,39 @@ local function frontUrl(id)
   return nil
 end
 
+local function isWebApp(id)
+  for _, prefix in ipairs(WEB_APPS) do
+    if id:sub(1, #prefix) == prefix then return true end
+  end
+  return false
+end
+
+--- Is one of the links written anywhere in this property list?
+local function mentionsLink(value, depth)
+  if type(value) == "string" then return isRemoteLink(value) end
+  if type(value) ~= "table" or depth > 5 then return false end
+  for _, v in pairs(value) do
+    if mentionsLink(v, depth + 1) then return true end
+  end
+  return false
+end
+
+--- A web app cannot be asked for its address, but its Info.plist has the one it was
+--- made from. Should that be missing, an app named TailRemote is taken for one.
+local function isRemoteWebApp(app, id)
+  if M.webApps[id] == nil then
+    local info = app:path() and hs.application.infoForBundlePath(app:path())
+    M.webApps[id] = mentionsLink(info, 0) or (app:name() or ""):find("TailRemote", 1, true) ~= nil
+  end
+  return M.webApps[id]
+end
+
 local function remoteInFront()
   local app = hs.application.frontmostApplication()
   local id = app and app:bundleID()
-  if not id or not BROWSERS[id] then return false end
+  if not id then return false end
+  if isWebApp(id) then return isRemoteWebApp(app, id) end
+  if not BROWSERS[id] then return false end
   local win = app:focusedWindow()
   if not win then return false end
   -- Asking for the address is slow: do it when the tab changed, else every 2 seconds.
