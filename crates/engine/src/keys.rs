@@ -33,6 +33,7 @@ pub const VK_LMENU: u16 = 0xA4;
 pub const VK_RMENU: u16 = 0xA5;
 /// Unassigned VK used to "mask" a lone Alt/Win release so Windows does not
 /// open the menu bar or the Start menu (same trick AutoHotkey uses).
+pub const VK_PACKET: u16 = 0xE7; // text typed by a program (KEYEVENTF_UNICODE)
 pub const VK_MASK: u16 = 0xE8;
 
 /// Modifier bit set. CMD/OPT are the Mac roles, the rest are Windows modifiers.

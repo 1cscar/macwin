@@ -45,6 +45,11 @@ pub struct EngineConfig {
     /// Keys from a remote-control tool use the Mac layout (Win = ⌘, Alt = ⌥),
     /// whatever the local keyboard is set to.
     pub remote_mac: bool,
+    /// Remote-control tools that type through SendInput. While one of them runs,
+    /// keys injected by other programs count as a Mac's keyboard.
+    pub remote_apps: Vec<String>,
+    /// Shift+, . / ; 1 type ，。？：！ in Chinese mode, as on a Mac.
+    pub mac_punctuation: bool,
     /// Caps Lock: tap = switch Chinese/English, hold = Caps Lock.
     pub caps_lock_switch: bool,
     /// Caps Lock tap/hold threshold in milliseconds.
@@ -88,8 +93,10 @@ impl Default for EngineConfig {
             cmd_key: ModKey::Alt,
             option_key: ModKey::Win,
             remote_mac: true,
+            remote_apps: ["TailRemote.exe", "remoting_host.exe"].map(String::from).to_vec(),
+            mac_punctuation: true,
             caps_lock_switch: true,
-            tap_threshold_ms: 300,
+            tap_threshold_ms: 500,
             remap_cmd_to_ctrl: true,
             cmd_ctrl_all: true,
             cmd_ctrl_keys: ["c", "v", "x", "z", "a", "s", "f", "w"].map(String::from).to_vec(),
@@ -181,7 +188,14 @@ impl Config {
     pub fn load_or_create(path: &Path) -> (Config, Option<String>) {
         match std::fs::read_to_string(path) {
             Ok(s) => match Self::parse(&s) {
-                Ok(c) => (c, None),
+                Ok(mut c) => {
+                    // 300 ms was the default before `mac_punctuation` existed; a relaxed
+                    // tap counted as a hold and switched straight back.
+                    if c.engine.tap_threshold_ms == 300 && !s.contains("mac_punctuation") {
+                        c.engine.tap_threshold_ms = EngineConfig::default().tap_threshold_ms;
+                    }
+                    (c, None)
+                }
                 Err(e) => (Config::default(), Some(format!("設定檔格式錯誤，暫用預設值：{e}"))),
             },
             Err(_) => {
@@ -253,6 +267,7 @@ pub struct Compiled {
     pub cmd_key: ModKey,
     pub option_key: ModKey,
     pub remote_mac: bool,
+    pub mac_punctuation: bool,
     pub caps_lock_switch: bool,
     pub tap_threshold_ms: u32,
     pub hotkey: Option<Chord>,
@@ -415,6 +430,7 @@ impl Compiled {
                 cmd_key: c.cmd_key,
                 option_key: c.option_key,
                 remote_mac: c.remote_mac,
+                mac_punctuation: c.mac_punctuation,
                 caps_lock_switch: c.caps_lock_switch,
                 tap_threshold_ms: c.tap_threshold_ms.clamp(80, 2000),
                 hotkey,
@@ -501,6 +517,21 @@ mod tests {
         let c = Config::parse(DEFAULT_TOML).unwrap();
         let again = Config::parse(&c.to_toml().unwrap()).unwrap();
         assert_eq!(c, again);
+    }
+
+    #[test]
+    fn old_hold_threshold_is_upgraded_once() {
+        let dir = std::env::temp_dir().join(format!("macwin-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "[engine]\ntap_threshold_ms = 300\n").unwrap();
+        let (mut c, _) = Config::load_or_create(&path);
+        assert_eq!(c.engine.tap_threshold_ms, 500);
+        // Chosen in the new version: kept.
+        c.engine.tap_threshold_ms = 300;
+        c.save(&path).unwrap();
+        assert_eq!(Config::load_or_create(&path).0.engine.tap_threshold_ms, 300);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

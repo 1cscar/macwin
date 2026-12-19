@@ -3,7 +3,8 @@
 //! * `imm`  : IMM32 via the window's default IME window (`WM_IME_CONTROL`),
 //!   works for Microsoft Bopomofo / Pinyin / Changjie (TSF IMEs expose it too).
 //! * `shift`/`ctrl_space`: inject the IME's own toggle key, for third-party IMEs.
-//! * `auto` : IMM first, verify it took effect, otherwise fall back to Shift.
+//! * `auto` : IMM first; Shift only when the IME answers but ignores IMM. (A slow
+//!   window still gets the IMM message, so a Shift on top would switch it back.)
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -11,12 +12,12 @@ use std::time::Duration;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Input::Ime::ImmGetDefaultIMEWnd;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
-    VIRTUAL_KEY,
+    GetKeyboardLayout, GetKeyboardLayoutList, SendInput, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
+    MapVirtualKeyW, MAPVK_VK_TO_VSC, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, SendMessageTimeoutW,
-    GUITHREADINFO, SMTO_ABORTIFHUNG,
+    GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, PostMessageW, SendMessageTimeoutW,
+    GUITHREADINFO, SMTO_ABORTIFHUNG, WM_INPUTLANGCHANGEREQUEST,
 };
 
 /// `dwExtraInfo` tag on everything MacWin injects ("MACW").
@@ -128,13 +129,66 @@ pub fn write_language(hwnd: HWND, lang: ImeLanguage) -> bool {
     read_language(hwnd) == Some(lang)
 }
 
+/// What became of an IMM switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Switched {
+    Yes,
+    /// The window is slow to answer: the request is queued and will be applied.
+    Pending,
+    /// The IME answers but stays as it was: it does not support IMM.
+    Ignored,
+}
+
+/// Switch through IMM and give the IME a moment to report the new state.
+fn switch_language(hwnd: HWND, lang: ImeLanguage) -> Switched {
+    let mut slow = false;
+    for wait in [0, 5, 15, 30, 50] {
+        std::thread::sleep(Duration::from_millis(wait));
+        if write_language(hwnd, lang) {
+            return Switched::Yes;
+        }
+        slow |= read_language(hwnd).is_none();
+        if slow {
+            return Switched::Pending;
+        }
+    }
+    Switched::Ignored
+}
+
+fn layout_of(hwnd: HWND) -> HKL {
+    unsafe { GetKeyboardLayout(GetWindowThreadProcessId(hwnd, None)) }
+}
+
+fn is_chinese(l: HKL) -> bool {
+    const LANG_CHINESE: usize = 0x04;
+    l.0 as usize & 0x3FF == LANG_CHINESE
+}
+
+/// A window on a plain English keyboard has no Chinese mode to switch on:
+/// give it the Chinese input method first.
+fn to_chinese_layout(hwnd: HWND) -> bool {
+    let mut list = [HKL::default(); 32];
+    let n = unsafe { GetKeyboardLayoutList(Some(&mut list)) }.max(0) as usize;
+    let Some(&zh) = list[..n.min(list.len())].iter().find(|l| is_chinese(**l)) else { return false };
+    unsafe {
+        let _ = PostMessageW(hwnd, WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(zh.0 as isize));
+    }
+    for _ in 0..40 {
+        if is_chinese(layout_of(hwnd)) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    false
+}
+
 fn key(vk: u16, up: bool) -> INPUT {
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: VIRTUAL_KEY(vk),
-                wScan: 0,
+                wScan: unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16,
                 dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) },
                 time: 0,
                 dwExtraInfo: INJECT_TAG,
@@ -148,6 +202,30 @@ fn tap(vks: &[u16]) {
     v.extend(vks.iter().rev().map(|&k| key(k, true)));
     unsafe {
         SendInput(&v, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+/// Shift+punctuation as typed on a Mac: in Chinese mode Shift+, . / ; 1 give
+/// ，。？：！ (Microsoft Bopomofo has them on Ctrl / Ctrl+Shift instead).
+/// The physical Shift (`shift`) is down and goes back down afterwards.
+pub fn type_punctuation(vk: u16, shift: u16) {
+    const CTRL: u16 = 0xA2;
+    const MASK: u16 = 0xE8; // keeps the IME from taking the lifted Shift as a tap
+    let hwnd = focus_window();
+    let chinese = is_chinese(layout_of(hwnd)) && read_language(hwnd) == Some(ImeLanguage::Chinese);
+    let seq: Vec<INPUT> = if !chinese {
+        vec![key(vk, false), key(vk, true)]
+    } else if matches!(vk, 0xBC | 0xBE) {
+        vec![
+            key(MASK, false), key(MASK, true), key(shift, true),
+            key(CTRL, false), key(vk, false), key(vk, true), key(CTRL, true),
+            key(shift, false), key(MASK, false), key(MASK, true),
+        ]
+    } else {
+        vec![key(CTRL, false), key(vk, false), key(vk, true), key(CTRL, true)]
+    };
+    unsafe {
+        SendInput(&seq, std::mem::size_of::<INPUT>() as i32);
     }
 }
 
@@ -174,11 +252,16 @@ impl ImeBridge {
     pub fn toggle(&mut self, app: &str) -> ImeLanguage {
         let hwnd = focus_window();
         let method = self.config.toggle_method;
-        let current = read_language(hwnd);
         let mut result = None;
-        if matches!(method, ToggleMethod::Auto | ToggleMethod::Imm) {
+        if !is_chinese(layout_of(hwnd)) && to_chinese_layout(hwnd) {
+            // It was typing English, whatever the new input method starts in.
+            switch_language(hwnd, ImeLanguage::Chinese);
+            result = Some(ImeLanguage::Chinese);
+        }
+        let current = read_language(hwnd);
+        if result.is_none() && matches!(method, ToggleMethod::Auto | ToggleMethod::Imm) {
             if let Some(cur) = current {
-                if write_language(hwnd, cur.flip()) {
+                if switch_language(hwnd, cur.flip()) != Switched::Ignored {
                     result = Some(cur.flip());
                 }
             }

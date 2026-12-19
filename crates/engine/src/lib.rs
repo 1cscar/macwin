@@ -15,6 +15,7 @@
 pub mod config;
 pub mod keys;
 pub mod machine;
+mod caret;
 mod source;
 
 pub use config::{AppClass, Config, EngineConfig, GeneralConfig, ModKey, Shortcut};
@@ -94,6 +95,8 @@ type Listener = Box<dyn Fn(EngineEvent) + Send + Sync>;
 enum Cmd {
     EnabledChanged(bool),
     Osd(String),
+    /// Language badge next to the text caret, if that was found.
+    Badge(&'static str, Option<caret::Caret>),
     Reconfigure,
     Capture(CaptureMode, bool, u32),
     Event(EngineEvent),
@@ -119,6 +122,7 @@ struct Shared {
 /// Work for the IME thread.
 enum ImeCmd {
     Toggle,
+    Punctuation(u16, u16),
     /// Re-apply the remembered language of this app (per-app state).
     Restore(String),
     Config(macwin_ime::ImeConfig),
@@ -258,6 +262,7 @@ impl Engine {
             .map_err(|e| e.to_string())?;
         rx.recv().map_err(|e| e.to_string())??;
         source::start();
+        caret::start();
         Ok((Engine { shared }, warnings))
     }
 
@@ -349,7 +354,10 @@ unsafe extern "system" fn ll_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT 
         if debug_keys() {
             eprintln!("raw vk={:#04x} flags={:#x} extra={:#x}", kb.vkCode, kb.flags.0, kb.dwExtraInfo);
         }
-        let injected = kb.dwExtraInfo == INJECT_TAG || (kb.flags.0 & LLKHF_INJECTED.0 != 0 && !test_injected());
+        let foreign = kb.flags.0 & LLKHF_INJECTED.0 != 0 && !test_injected();
+        // A remote tool's keys come as real key codes; VK_PACKET is text some program types.
+        let web = foreign && source::injecting_tool() && kb.vkCode != keys::VK_PACKET as u32;
+        let injected = kb.dwExtraInfo == INJECT_TAG || (foreign && !web);
         let down = matches!(wp.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
         let is_caps = kb.vkCode == keys::VK_CAPITAL as u32;
         if injected && is_caps {
@@ -357,7 +365,11 @@ unsafe extern "system" fn ll_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT 
         }
         if let (false, Some(sh)) = (injected, SHARED.get()) {
             let enabled = sh.enabled.load(Ordering::Acquire);
-            let ctx = hook_ctx(sh, kb.time, enabled);
+            let mut ctx = hook_ctx(sh, kb.time, enabled);
+            if web {
+                ctx.remote = true;
+                ctx.injected = true;
+            }
             let (d, held) = match sh.machine.lock() {
                 Ok(mut m) => {
                     let d = m.on_key(kb.vkCode as u16, down, ctx);
@@ -408,6 +420,7 @@ fn hook_ctx(sh: &Shared, time: u32, enabled: bool) -> Ctx {
         app: app_class_from(sh.app_class.load(Ordering::Relaxed)),
         snip: macwin_screenshot::native::active(),
         remote: source::remote(),
+        injected: false,
     }
 }
 
@@ -416,6 +429,7 @@ fn run_action(sh: &Shared, a: Action) {
     match a {
         Action::ToggleEnabled => {}
         Action::ToggleIme => sh.ime(ImeCmd::Toggle),
+        Action::Punctuation(vk, shift) => sh.ime(ImeCmd::Punctuation(vk, shift)),
         Action::Capture(mode, clip) => sh.post(Cmd::Capture(mode, clip, 0)),
         Action::CaptureBar => sh.post(Cmd::Event(EngineEvent::CaptureBar)),
         Action::Minimize => unsafe {
@@ -445,9 +459,12 @@ unsafe extern "system" fn mouse_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
             _ => return CallNextHookEx(HHOOK::default(), code, wp, lp),
         };
         let ms = &*(lp.0 as *const MSLLHOOKSTRUCT);
-        let injected = ms.dwExtraInfo == INJECT_TAG || (ms.flags & LLMHF_INJECTED != 0 && !test_injected());
+        let foreign = ms.flags & LLMHF_INJECTED != 0 && !test_injected();
+        let web = foreign && source::injecting_tool();
+        let injected = ms.dwExtraInfo == INJECT_TAG || (foreign && !web);
         if let (false, Some(sh)) = (injected, SHARED.get()) {
-            let ctx = hook_ctx(sh, ms.time, sh.enabled.load(Ordering::Acquire));
+            let mut ctx = hook_ctx(sh, ms.time, sh.enabled.load(Ordering::Acquire));
+            ctx.injected = web;
             let d = match sh.machine.lock() {
                 Ok(mut m) => m.on_mouse(button, down, ctx),
                 Err(_) => return CallNextHookEx(HHOOK::default(), code, wp, lp),
@@ -551,9 +568,12 @@ fn ime_main(rx: mpsc::Receiver<ImeCmd>, cfg: macwin_ime::ImeConfig) {
             ImeCmd::Toggle => {
                 let app = sh.foreground.lock().unwrap().clone();
                 let lang = ime.toggle(&app);
-                // OSD right away (the worker paints it), UI event after.
-                sh.post(Cmd::Osd(if lang == ImeLanguage::Chinese { "中" } else { "A" }.into()));
+                caret::show_badge(if lang == ImeLanguage::Chinese { "注" } else { "A" });
                 Some(lang)
+            }
+            ImeCmd::Punctuation(vk, shift) => {
+                macwin_ime::type_punctuation(vk, shift);
+                continue;
             }
             ImeCmd::Restore(app) => ime.restore(&app),
         };
@@ -577,7 +597,9 @@ fn worker_main(ready: mpsc::Sender<Result<(), String>>) {
         SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_foreground), 0, 0, WINEVENT_OUTOFCONTEXT);
         sync_caps();
         update_foreground(GetForegroundWindow(), &sh);
+        find_remote_tool(&sh);
         let _ = ready.send(Ok(()));
+        let mut ticks = 0u32;
         let fs_timer = SetTimer(None, 0, 1500, None);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -587,6 +609,10 @@ fn worker_main(ready: mpsc::Sender<Result<(), String>>) {
             }
             if msg.hwnd.0.is_null() && msg.message == WM_TIMER && msg.wParam.0 == fs_timer {
                 check_fullscreen(&sh);
+                ticks += 1;
+                if ticks.is_multiple_of(3) {
+                    find_remote_tool(&sh);
+                }
                 continue;
             }
             if msg.hwnd.0.is_null() && msg.message == WM_TIMER && msg.wParam.0 != 0 {
@@ -617,6 +643,11 @@ fn drain(sh: &Shared) {
                 Cmd::Osd(text) => {
                     if let Some(o) = &w.osd {
                         o.show_text(&text);
+                    }
+                }
+                Cmd::Badge(text, caret) => {
+                    if let Some(o) = &w.osd {
+                        o.show_badge(text, caret);
                     }
                 }
                 Cmd::Capture(mode, clip, delay) => {
@@ -679,6 +710,7 @@ fn drain(sh: &Shared) {
                     }
                     drop(c);
                     unsafe { update_foreground(GetForegroundWindow(), sh) };
+                    find_remote_tool(sh);
                 }
             }
         });
@@ -715,6 +747,33 @@ unsafe fn note_own_window(hwnd: HWND) {
     let mut pid = 0u32;
     GetWindowThreadProcessId(hwnd, Some(&mut pid));
     source::own_window_in_front(pid == std::process::id());
+}
+
+/// Is one of the remote-control tools that type through SendInput running?
+fn find_remote_tool(sh: &Shared) {
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+    };
+    let names = {
+        let c = sh.config.read().unwrap();
+        if c.engine.remote_mac { c.engine.remote_apps.clone() } else { Vec::new() }
+    };
+    let mut found = false;
+    if !names.is_empty() {
+        unsafe {
+            let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return };
+            let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+            let mut more = Process32FirstW(snap, &mut e).is_ok();
+            while more && !found {
+                let n = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+                let exe = String::from_utf16_lossy(&e.szExeFile[..n]);
+                found = names.iter().any(|p| config::glob_match(p, &exe));
+                more = Process32NextW(snap, &mut e).is_ok();
+            }
+            let _ = CloseHandle(snap);
+        }
+    }
+    source::set_injecting_tool(found);
 }
 
 /// Exclusive/borderless full-screen D3D apps and presentation mode pause the engine.

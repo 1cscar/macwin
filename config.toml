@@ -12,9 +12,11 @@ enabled = true               # 全域開關狀態
 toggle_hotkey = "ctrl+alt+m" # 一鍵開關（實體按鍵）
 cmd_key = "alt"              # 當 Command 用的實體鍵：alt | win | none（Apple 鍵盤請設 win）
 option_key = "win"           # 當 Option 用的實體鍵：win | alt | none（Apple 鍵盤請設 alt）
-remote_mac = true            # 從 Mac 遠端控制（網易 UU 遠端）時，自動改用 Mac 配置（⌘=Win、⌥=Alt），本機鍵盤不受影響
+remote_mac = true            # 從 Mac 遠端控制（網易 UU 遠端、下面的 remote_apps）時，自動改用 Mac 配置（⌘=Win、⌥=Alt），本機鍵盤不受影響
+remote_apps = ["TailRemote.exe", "remoting_host.exe"] # 用模擬按鍵的（瀏覽器）遠端軟體；它們執行中時，模擬的按鍵當成 Mac 鍵盤處理
+mac_punctuation = true       # 中文模式下 Shift+, . / ; 1 輸入 ，。？：！（同 Mac 注音；微軟注音原本要按 Ctrl）
 caps_lock_switch = true      # Caps Lock 按下立即切中英；長按改為大寫鎖定（同 macOS）
-tap_threshold_ms = 300       # 短按/長按判定（毫秒）
+tap_threshold_ms = 500       # 短按/長按判定（毫秒）
 remap_cmd_to_ctrl = true     # Cmd+<鍵> → Ctrl+<鍵>
 cmd_ctrl_all = true          # 所有字母、數字、標點都套用（同 macOS）；false 時只套用 cmd_ctrl_keys
 cmd_ctrl_keys = ["c", "v", "x", "z", "a", "s", "f", "w"]
@@ -43,7 +45,7 @@ per_app_state = false        # 每個 App 各自記住中英狀態
 toggle_method = "auto"       # auto | imm | shift | ctrl_space（第三方輸入法切不動時改 shift）
 
 [osd]
-enabled = true               # 切換時在畫面中央顯示「中 / A」
+enabled = true               # 切換時在游標旁顯示藍色的「注 / A」（找不到游標時在畫面中央）
 duration_ms = 700            # 停留時間（毫秒）
 
 [screenshot]

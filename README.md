@@ -22,7 +22,7 @@
 | Alt（空白鍵旁） | Command | 與 macOS 相同：Cmd+任何字母／數字／標點 → Ctrl 版（⌘C/V/X/Z/A/S/F/W/T/N…）、⌘⇧Z 重做、⌘Q 關閉程式、⌘H/⌘M 最小化、⌘. 取消、⌘[ / ⌘] 上一頁下一頁、⌘Space 搜尋、⌘⌥Esc 工作管理員、⌃⌘Q 鎖定、⌃⌘F 全螢幕、⌘+點擊 = Ctrl+點擊；Cmd+Tab 照舊切換程式 |
 | Win | Option | Option+字母輸入 Mac 特殊符號（⌥A=å、⌥C=ç、⌥2=™、⌥-=–…）、Option+←/→/↑/↓ 以單字／段落移動、Option+Backspace/Delete 刪一個字；單按仍開開始功能表 |
 | Ctrl | Control | 與 macOS 文字框相同：Ctrl+A/E 行首行尾、Ctrl+F/B/N/P 移動、Ctrl+D/H 刪字、Ctrl+K 刪到行尾；Ctrl+Space 切換輸入法；Ctrl+←/→ 切換桌面、Ctrl+↑ 工作檢視 |
-| Caps Lock | — | **按下的瞬間**就切換中英（約 10 ms 內出現「中 / A」提示）；按住超過 300 ms 改為大寫鎖定；大寫開著時按一下只會關掉它 |
+| Caps Lock | — | **按下的瞬間**就切換中英（游標下方出現藍色的「注 / A」）；按住超過 500 ms 改為大寫鎖定；大寫開著時按一下只會關掉它 |
 | Ctrl+Alt+M | — | 全域啟用／停用 |
 
 文字編輯：⌘←/→ 行首行尾、⌘↑/↓ 文件頭尾、⌘Backspace 刪到行首、⌘Delete 刪到行尾；加 Shift 即為選取。
@@ -32,7 +32,8 @@
 - **檔案總管**：⌘Backspace 刪除檔案、⌘↑ 上一層、⌘↓ 開啟、⌘I 內容，跟 Finder 一樣。
 
 - **Apple 鍵盤**：在「鍵位與快捷鍵」把 Command 設成 Win、Option 設成 Alt。
-- **從 Mac 遠端控制**：用網易 UU 遠端連進來時，Mac 鍵盤的 ⌘／⌥ 會自動照 Mac 的位置使用，不影響本機鍵盤的設定。從 Windows 電腦連進來的話，請在「鍵位與快捷鍵」關閉這個選項。
+- **中文標點**：中文模式下 Shift + `,` `.` `/` `;` `1` 直接輸入 ，。？：！（同 Mac 注音；微軟注音原本要按 Ctrl）。
+- **從 Mac 遠端控制**：用網易 UU 遠端或瀏覽器版的遠端軟體（TailRemote；其他可加到 `config.toml` 的 `remote_apps`）連進來時，Mac 鍵盤的 ⌘／⌥ 會自動照 Mac 的位置使用，不影響本機鍵盤的設定。從 Windows 電腦連進來的話，請在「鍵位與快捷鍵」關閉這個選項。
 - **自訂映射**：可在介面或 TOML 新增，例如 `cmd+t → ctrl+t`。
 - **排除清單**：遠端桌面、VM 這類程式會原樣通過按鍵，避免被映射兩次。全螢幕遊戲、簡報期間也會自動暫停；瀏覽器、播放器、編輯器全螢幕時則照常使用 Mac 鍵位。
 - **中英切換**：支援微軟注音／倉頡／拼音；第三方輸入法可改用 Shift 或 Ctrl+Space 切換。每個 App 可以各自記住中英狀態（選用）。
@@ -120,7 +121,7 @@ powershell -NoProfile -STA -ExecutionPolicy Bypass -File tools\e2e\run.ps1
 ```
 crates/engine     鍵盤 hook + 純狀態機（可單元測試）、設定檔、前景程式追蹤
 crates/ime        IMM 中英切換（Shift / Ctrl+Space 備援）、per-app 狀態
-crates/osd        畫面中央「中 / A」提示
+crates/osd        游標旁的「注 / A」提示
 crates/screenshot WGC 擷取（GDI 備援）、框選遮罩、縮圖、PNG / 剪貼簿
 crates/recorder   WGC → Media Foundation 硬體編碼 MP4、WASAPI 音訊、點擊提示
 app/              Tauri v2 主程式：系統匣、視窗、權限、開機啟動、更新

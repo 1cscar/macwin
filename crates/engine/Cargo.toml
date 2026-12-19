@@ -8,7 +8,7 @@ description = "WH_KEYBOARD_LL hook + SendInput remapping engine"
 [dependencies]
 serde = { workspace = true }
 toml = { workspace = true }
-windows = { workspace = true, features = ["Win32_UI_Shell", "Win32_System_Shutdown", "Win32_UI_Input", "Win32_Devices_HumanInterfaceDevice", "Win32_Storage_FileSystem", "Win32_Security"] }
+windows = { workspace = true, features = ["Win32_UI_Shell", "Win32_System_Shutdown", "Win32_UI_Input", "Win32_Devices_HumanInterfaceDevice", "Win32_Storage_FileSystem", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant"] }
 macwin-ime = { path = "../ime" }
 macwin-osd = { path = "../osd" }
 macwin-screenshot = { path = "../screenshot" }

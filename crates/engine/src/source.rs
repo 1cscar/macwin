@@ -37,6 +37,7 @@ const MOUSE: u16 = 2;
 const KEYBOARD: u16 = 6;
 
 static REMOTE: AtomicBool = AtomicBool::new(false);
+static INJECTING_TOOL: AtomicBool = AtomicBool::new(false);
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static OWN_IN_FRONT: AtomicBool = AtomicBool::new(false);
 
@@ -51,6 +52,17 @@ pub fn remote() -> bool {
     PINNED
         .get_or_init(|| std::env::var("MACWIN_TEST_REMOTE").ok().map(|v| v == "1"))
         .unwrap_or_else(|| REMOTE.load(Ordering::Relaxed))
+}
+
+/// A remote-control tool that types through SendInput is running.
+pub fn injecting_tool() -> bool {
+    INJECTING_TOOL.load(Ordering::Relaxed)
+}
+
+pub fn set_injecting_tool(on: bool) {
+    if INJECTING_TOOL.swap(on, Ordering::Relaxed) != on && crate::debug_keys() {
+        eprintln!("remote tool typing through SendInput: {on}");
+    }
 }
 
 pub fn start() {

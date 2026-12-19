@@ -29,6 +29,8 @@ pub enum Out {
 pub enum Action {
     ToggleEnabled,
     ToggleIme,
+    /// Shift+punctuation (vk, held Shift vk): ，。？：！ when the IME is in Chinese mode.
+    Punctuation(u16, u16),
     /// Screenshot; `true` = clipboard only.
     Capture(macwin_screenshot::CaptureMode, bool),
     /// Cmd+Shift+5: screenshot / recording toolbar (or stop recording).
@@ -78,11 +80,13 @@ pub struct Ctx {
     pub snip: bool,
     /// Input comes from a remote-control tool (Mac on the other end).
     pub remote: bool,
+    /// Typed by a remote-control tool through SendInput (browser-based ones).
+    pub injected: bool,
 }
 
 impl Default for Ctx {
     fn default() -> Self {
-        Self { time: 0, active: true, caps_on: false, app: AppClass::Default, snip: false, remote: false }
+        Self { time: 0, active: true, caps_on: false, app: AppClass::Default, snip: false, remote: false, injected: false }
     }
 }
 
@@ -117,11 +121,17 @@ pub struct Machine {
     cmd: Role,
     opt: Role,
     caps: Option<CapsPress>,
+    /// Time of the latest Caps Lock event.
+    caps_seen: Option<u32>,
     /// Mouse buttons currently pressed as Ctrl+click (Cmd+click).
     ctrl_click: [bool; 3],
     /// Source of the latest event (see `Ctx::remote`).
     remote: bool,
 }
+
+/// Caps Lock events closer together than this are one press: worn switches
+/// bounce, and remote tools may send a press twice.
+const CAPS_BOUNCE_MS: u32 = 60;
 
 /// What Windows gets when a role key is replayed: Command is always Alt and
 /// Option always Win, so ⌘Tab switches apps on an Apple layout as well.
@@ -150,6 +160,7 @@ impl Machine {
             cmd: Role::Idle,
             opt: Role::Idle,
             caps: None,
+            caps_seen: None,
             ctrl_click: [false; 3],
             remote: false,
         }
@@ -262,11 +273,23 @@ impl Machine {
         if is_down {
             let repeat = self.phys[i];
             self.phys[i] = true;
-            self.on_down(vk, repeat, ctx)
+            let mut d = self.on_down(vk, repeat, ctx);
+            // Input methods take a Shift press with no key in between as "switch
+            // language". The key was swallowed, so show them a neutral one.
+            let ours = !d.pass && !repeat && ctx.active && !matches!(d.action, Some(Action::Punctuation(..)));
+            if ours && self.down(&[VK_LSHIFT, VK_RSHIFT]) {
+                d.inject.splice(0..0, [Out::Down(VK_MASK), Out::Up(VK_MASK)]);
+            }
+            d
         } else {
             self.phys[i] = false;
             self.on_up(vk, ctx)
         }
+    }
+
+    /// Notes a Caps Lock event; was it part of the one just before?
+    fn caps_bounced(&mut self, time: u32) -> bool {
+        self.caps_seen.replace(time).is_some_and(|t| time.wrapping_sub(t) < CAPS_BOUNCE_MS)
     }
 
     fn mark_used(&mut self) {
@@ -300,6 +323,13 @@ impl Machine {
                 return Decision::action(Action::ToggleEnabled);
             }
         }
+        if ctx.active && self.cfg.mac_punctuation && matches!(vk, 0xBC | 0xBE | 0xBF | 0xBA | 0x31) {
+            let shift = [VK_LSHIFT, VK_RSHIFT].into_iter().find(|&s| self.phys[s as usize]);
+            if let (Some(shift), m::SHIFT, Role::Idle, Role::Idle) = (shift, self.phys_mods(), self.cmd, self.opt) {
+                self.swallow(vk);
+                return Decision::action(Action::Punctuation(vk, shift));
+            }
+        }
         if self.swallow_up[vk as usize] && repeat {
             return Decision::block();
         }
@@ -328,6 +358,14 @@ impl Machine {
 
         // 3. Caps Lock: switch on press, revert + Caps Lock on long press.
         if vk == VK_CAPITAL && self.cfg.caps_lock_switch {
+            let bounce = self.caps_bounced(ctx.time);
+            if ctx.injected {
+                return if bounce { Decision::block() } else { caps_press(ctx) };
+            }
+            if bounce && self.caps.is_none() {
+                self.caps = Some(CapsPress { t0: ctx.time, done: true, toggled: false });
+                return Decision::block();
+            }
             return match self.caps.as_mut() {
                 None => {
                     if ctx.caps_on {
@@ -490,6 +528,10 @@ impl Machine {
             for &v in &lifted {
                 out.push(Out::Down(v));
             }
+            if lift & m::SHIFT != 0 {
+                // Its release must not look like a lone Shift tap to the IME.
+                out.extend([Out::Down(VK_MASK), Out::Up(VK_MASK)]);
+            }
         }
         self.wrap_flushed(out)
     }
@@ -520,6 +562,12 @@ impl Machine {
         }
 
         if vk == VK_CAPITAL {
+            let bounce = self.caps_bounced(ctx.time);
+            if ctx.injected && ctx.active && self.cfg.caps_lock_switch {
+                // A browser on a Mac reports Caps Lock as "down" when the light goes on and
+                // "up" when it goes off: a late release is the next press.
+                return if bounce { Decision::block() } else { caps_press(ctx) };
+            }
             if let Some(p) = self.caps.take() {
                 if !p.done && ctx.time.wrapping_sub(p.t0) >= self.cfg.tap_threshold_ms {
                     // Held long enough without auto-repeat reaching us: it was a long press.
@@ -551,7 +599,10 @@ impl Machine {
     /// Mouse buttons: Cmd+click → Ctrl+click (open in new tab, multi-select…).
     pub fn on_mouse(&mut self, button: u8, down: bool, ctx: Ctx) -> Decision {
         let b = button.min(2) as usize;
-        self.set_source(ctx.remote);
+        if !ctx.injected {
+            // Mouse utilities inject clicks too: those say nothing about the keyboard.
+            self.set_source(ctx.remote);
+        }
         if !down {
             if self.ctrl_click[b] {
                 self.ctrl_click[b] = false;
@@ -565,6 +616,15 @@ impl Machine {
             return Decision::inject(vec![Out::Down(VK_LCONTROL), Out::MouseDown(button)]);
         }
         Decision::pass()
+    }
+}
+
+/// One press from a tool that does not report holding: switch, or end Caps Lock.
+fn caps_press(ctx: Ctx) -> Decision {
+    if ctx.caps_on {
+        Decision::inject(caps_tap())
+    } else {
+        Decision::action(Action::ToggleIme)
     }
 }
 
@@ -600,6 +660,52 @@ mod tests {
         vec![Down(VK_LCONTROL), Down(v), Up(v), Up(VK_LCONTROL)]
     }
 
+    /// Shown to the IME so a swallowed Shift+key is not a lone Shift tap.
+    fn masked() -> Vec<Out> {
+        vec![Down(VK_MASK), Up(VK_MASK)]
+    }
+
+    #[test]
+    fn bouncing_caps_key_switches_once() {
+        let mut mc = machine();
+        assert_eq!(mc.on_key(VK_CAPITAL, true, ctx(0)).action, Some(Action::ToggleIme));
+        mc.on_key(VK_CAPITAL, false, ctx(90));
+        assert_eq!(mc.on_key(VK_CAPITAL, true, ctx(98)), Decision::block());
+        assert_eq!(mc.on_key(VK_CAPITAL, false, ctx(105)), Decision::block());
+        assert_eq!(mc.on_key(VK_CAPITAL, true, ctx(300)).action, Some(Action::ToggleIme));
+    }
+
+    #[test]
+    fn caps_from_a_mac_browser_switches_on_every_edge() {
+        let mut mc = machine();
+        let web = |t| Ctx { injected: true, ..remote(t) };
+        let toggle = || Decision::action(Action::ToggleIme);
+        assert_eq!(mc.on_key(VK_CAPITAL, true, web(0)), toggle()); // light on
+        assert_eq!(mc.on_key(VK_CAPITAL, false, web(5000)), toggle()); // light off
+        assert_eq!(mc.on_key(VK_CAPITAL, true, web(5200)), toggle());
+        assert_eq!(mc.on_key(VK_CAPITAL, false, web(5400)), toggle());
+        // On-screen keyboard: down and up together are one press.
+        assert_eq!(mc.on_key(VK_CAPITAL, true, web(9000)), toggle());
+        assert_eq!(mc.on_key(VK_CAPITAL, false, web(9001)), Decision::block());
+    }
+
+    #[test]
+    fn shift_punctuation_goes_to_the_ime_thread() {
+        let mut mc = machine();
+        mc.on_key(VK_LSHIFT, true, ctx(0));
+        let want = || Decision::action(Action::Punctuation(0xBC, VK_LSHIFT));
+        assert_eq!(mc.on_key(0xBC, true, ctx(1)), want());
+        assert_eq!(mc.on_key(0xBC, true, ctx(500)), want()); // auto-repeat
+        assert_eq!(mc.on_key(0xBC, false, ctx(510)), Decision::block());
+        mc.on_key(VK_LSHIFT, false, ctx(520));
+        assert!(mc.on_key(0xBC, true, ctx(530)).pass);
+        mc.on_key(0xBC, false, ctx(540));
+        // With Ctrl it is a shortcut, not punctuation.
+        mc.on_key(VK_LSHIFT, true, ctx(550));
+        mc.on_key(VK_LCONTROL, true, ctx(560));
+        assert!(mc.on_key(0xBC, true, ctx(570)).pass);
+    }
+
     #[test]
     fn plain_typing_passes() {
         let mut mc = machine();
@@ -627,12 +733,12 @@ mod tests {
         mc.on_key(T, false, ctx(2));
         // Cmd+Shift+T keeps Shift: Ctrl+Shift+T (reopen tab).
         mc.on_key(VK_LSHIFT, true, ctx(3));
-        assert_eq!(mc.on_key(T, true, ctx(4)).inject, ctrl(T));
+        assert_eq!(mc.on_key(T, true, ctx(4)).inject, [masked(), ctrl(T)].concat());
         mc.on_key(T, false, ctx(5));
         // Cmd+Shift+Z → Ctrl+Y (redo), Shift lifted.
         assert_eq!(
             mc.on_key(Z, true, ctx(6)).inject,
-            vec![Up(VK_LSHIFT), Down(VK_LCONTROL), Down(0x59), Up(0x59), Up(VK_LCONTROL), Down(VK_LSHIFT)]
+            [masked(), vec![Up(VK_LSHIFT), Down(VK_LCONTROL), Down(0x59), Up(0x59), Up(VK_LCONTROL), Down(VK_LSHIFT)], masked()].concat()
         );
     }
 
@@ -694,7 +800,7 @@ mod tests {
         assert!(mc.on_key(VK_LSHIFT, true, ctx(0)).pass);
         mc.on_key(VK_LMENU, true, ctx(1));
         let d = mc.on_key(VK_LEFT, true, ctx(2));
-        assert_eq!(d.inject, vec![Down(VK_HOME), Up(VK_HOME)]);
+        assert_eq!(d.inject, [masked(), vec![Down(VK_HOME), Up(VK_HOME)]].concat());
     }
 
     #[test]
@@ -729,7 +835,7 @@ mod tests {
         assert_eq!(mc.on_key(C, true, ctx(1)).inject, vec![Char('ç' as u16)]);
         mc.on_key(C, false, ctx(2));
         mc.on_key(VK_LSHIFT, true, ctx(3));
-        assert_eq!(mc.on_key(A, true, ctx(4)).inject, vec![Char('Å' as u16)]);
+        assert_eq!(mc.on_key(A, true, ctx(4)).inject, [masked(), vec![Char('Å' as u16)]].concat());
     }
 
     #[test]
@@ -795,10 +901,10 @@ mod tests {
         // Hold with auto-repeat: fires once past the threshold, release does nothing more.
         mc.on_key(VK_CAPITAL, true, ctx(2000));
         assert_eq!(mc.on_key(VK_CAPITAL, true, ctx(2100)), Decision::block());
-        let d = mc.on_key(VK_CAPITAL, true, ctx(2400));
+        let d = mc.on_key(VK_CAPITAL, true, ctx(2600));
         assert_eq!((d.inject, d.action), (caps_tap(), Some(Action::ToggleIme)));
-        assert_eq!(mc.on_key(VK_CAPITAL, true, ctx(2450)), Decision::block());
-        assert_eq!(mc.on_key(VK_CAPITAL, false, ctx(2500)), Decision::block());
+        assert_eq!(mc.on_key(VK_CAPITAL, true, ctx(2650)), Decision::block());
+        assert_eq!(mc.on_key(VK_CAPITAL, false, ctx(2700)), Decision::block());
     }
 
     #[test]
@@ -913,7 +1019,7 @@ mod tests {
         mc.on_key(VK_LMENU, true, ctx(1));
         let d = mc.on_key(0x34, true, ctx(2));
         assert_eq!(d.action, Some(Action::Capture(CaptureMode::Region, false)));
-        assert!(d.inject.is_empty() && !d.pass);
+        assert!(d.inject == masked() && !d.pass);
         assert_eq!(mc.on_key(0x34, false, ctx(3)), Decision::block());
         assert_eq!(mc.on_key(VK_LMENU, false, ctx(4)), Decision::block());
         // Ctrl variant = clipboard only.
