@@ -1890,7 +1890,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "macwin-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "macwin-engine",
@@ -1908,7 +1908,7 @@ dependencies = [
 
 [[package]]
 name = "macwin-engine"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "macwin-ime",
  "macwin-osd",
@@ -1921,7 +1921,7 @@ dependencies = [
 
 [[package]]
 name = "macwin-ime"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "windows 0.58.0",
@@ -1929,7 +1929,7 @@ dependencies = [
 
 [[package]]
 name = "macwin-osd"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "windows 0.58.0",
@@ -1937,7 +1937,7 @@ dependencies = [
 
 [[package]]
 name = "macwin-recorder"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "macwin-screenshot",
  "serde",
@@ -1946,7 +1946,7 @@ dependencies = [
 
 [[package]]
 name = "macwin-screenshot"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "png",
  "serde",
